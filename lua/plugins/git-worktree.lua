@@ -233,7 +233,6 @@ return {
         local actions = require("telescope.actions")
         local action_state = require("telescope.actions.state")
         local previewers = require("telescope.previewers")
-        local conf = require("telescope.config").values
 
         -- Build tab info: path -> list of window details
         local tab_windows = {}
@@ -263,52 +262,134 @@ return {
         local removing = {} -- paths being removed in the background by <M-d>
         local failed = {} -- path -> why the last <M-d> kept it (shown for a few seconds)
 
+        local worktree_tree = require("yoonhee.worktree_tree")
+        local entry_display = require("telescope.pickers.entry_display")
+
+        -- "12-08" this year, "2025-05-15" before.
+        local function short_date(created)
+          local y, md = created:match("^(%d+)%-(%d+%-%d+)")
+          if not y then return created end
+          return y == os.date("%Y") and md or created
+        end
+
+        -- One row per worktree, laid out as trees (lua/yoonhee/worktree_tree.lua):
+        -- Claude icon | tree + ticket | title | date, or a note in place of the date.
         local function make_finder()
+          local rows = worktree_tree.build(worktrees)
+          local key_width = 0
+          for i, row in ipairs(rows) do
+            row.order = i
+            row.key = row.main and "main" or row.ticket or "·"
+            key_width = math.max(key_width, vim.fn.strdisplaywidth(row.prefix .. row.key))
+          end
+          local displayer = entry_display.create({
+            separator = " ",
+            items = { { width = 2 }, { width = key_width }, { width = 52 }, { remaining = true } },
+          })
           return finders.new_table({
-            results = worktrees,
-            entry_maker = function(wt)
-              local st = status[wt.path] or { state = "none" }
+            results = rows,
+            entry_maker = function(row)
+              local wt = row.wt
+              local path = wt and wt.path
+              local st = path and status[path] or { state = "none" }
+              local icon = removing[path] and "🧹" or failed[path] and "❌" or CLAUDE[st.state].icon
+              local title = row.main and ("main checkout (" .. wt.name .. ")") or row.title
+              local note = row.archived and "[removed]"
+                or removing[path] and "[removing]"
+                or failed[path] and ("[not removed: " .. failed[path] .. "]")
+                or wt.prunable and "[missing]" or nil
+              local dim = row.archived and "Comment" or nil
               return {
-                value = wt.path,
-                ordinal = wt.name,
+                value = path or row.file,
+                ordinal = table.concat({ row.ticket or "", row.name, row.title }, " "),
+                order = row.order,
+                row = row,
                 worktree = wt,
-                windows = tab_windows[wt.path],
+                windows = path and tab_windows[path],
                 claude = st,
-                display = (removing[wt.path] and "🧹" or failed[wt.path] and "❌" or CLAUDE[st.state].icon)
-                  .. " " .. wt.name
-                  .. (removing[wt.path] and "  [removing]"
-                    or failed[wt.path] and ("  [not removed: " .. failed[wt.path] .. "]")
-                    or wt.prunable and "  [missing]" or ""),
+                display = function()
+                  return displayer({
+                    icon,
+                    { row.prefix .. row.key, dim or "TelescopeResultsIdentifier" },
+                    { title, dim },
+                    note and { note, dim or "WarningMsg" } or { short_date(row.created), "TelescopeResultsComment" },
+                  })
+                end,
               }
             end,
           })
         end
 
+        -- Keep the tree order while typing: hide rows that don't contain every
+        -- typed word, but don't reorder the rest by how well they match.
+        local function words(prompt)
+          local list = {}
+          for w in prompt:lower():gmatch("%S+") do table.insert(list, w) end
+          return list
+        end
+        local tree_sorter = require("telescope.sorters").Sorter:new({
+          scoring_function = function(_, prompt, _, entry)
+            local ordinal = entry.ordinal:lower()
+            for _, w in ipairs(words(prompt)) do
+              if not ordinal:find(w, 1, true) then return -1 end
+            end
+            return entry.order
+          end,
+          highlighter = function(_, prompt, display)
+            local hits, lower = {}, display:lower()
+            for _, w in ipairs(words(prompt)) do
+              local from = lower:find(w, 1, true)
+              if from then
+                for i = from, from + #w - 1 do table.insert(hits, i) end
+              end
+            end
+            return hits
+          end,
+        })
+
         local preview_ns = vim.api.nvim_create_namespace("git_worktree_preview")
         local worktree_previewer = previewers.new_buffer_previewer({
-          title = "Tab Windows",
+          title = "Worktree",
           define_preview = function(self, entry)
             local bufnr = self.state.bufnr
             local lines = {}
             local highlights = {}
 
-            local claude = CLAUDE[entry.claude.state].label
-            if entry.claude.tool then claude = claude .. " (" .. entry.claude.tool .. ")" end
+            local row = entry.row
+            local function field(label, value, hl)
+              table.insert(lines, "  " .. label .. ": " .. value)
+              table.insert(highlights, { line = #lines - 1, col = 2, end_col = 3 + #label, hl = "TelescopeResultsIdentifier" })
+              if hl then
+                table.insert(highlights, { line = #lines - 1, col = 4 + #label, end_col = #lines[#lines], hl = hl })
+              end
+            end
 
-            table.insert(lines, "  Branch: " .. entry.ordinal)
-            table.insert(highlights, { line = #lines - 1, col = 2, end_col = 9, hl = "TelescopeResultsIdentifier" })
-            table.insert(lines, "  Path:   " .. entry.value)
-            table.insert(highlights, { line = #lines - 1, col = 2, end_col = 8, hl = "TelescopeResultsIdentifier" })
-            table.insert(lines, "  Claude: " .. claude)
-            table.insert(highlights, { line = #lines - 1, col = 2, end_col = 9, hl = "TelescopeResultsIdentifier" })
-            if entry.worktree.prunable then
+            if row.ticket then field("Ticket", row.ticket .. (row.url and ("  " .. row.url) or "")) end
+            field("Title", row.main and "main checkout" or row.title)
+            if entry.worktree then
+              local claude = CLAUDE[entry.claude.state].label
+              if entry.claude.tool then claude = claude .. " (" .. entry.claude.tool .. ")" end
+              field("Branch", entry.worktree.name)
+              field("Path", entry.value)
+              field("Claude", claude)
+            else
+              field("Removed", "task.md kept in " .. vim.fn.fnamemodify(entry.value, ":~"), "TelescopeResultsComment")
+            end
+            if row.created ~= "" then field("Created", row.created) end
+            if row.parent then field("Spun off from", row.parent) end
+            if #row.kids > 0 then
+              field("Spun off into", table.concat(vim.tbl_map(function(k) return k.name end, row.kids), ", "))
+            end
+            if entry.worktree and entry.worktree.prunable then
               table.insert(lines, "  Directory is missing; run `git worktree prune`")
               table.insert(highlights, { line = #lines - 1, col = 2, end_col = #lines[#lines], hl = "WarningMsg" })
             end
             table.insert(lines, "")
 
             local wins = entry.windows
-            if not wins or #wins == 0 then
+            if not entry.worktree then
+              -- removed worktree: no tabs to show
+            elseif not wins or #wins == 0 then
               table.insert(lines, "  No open tab")
               table.insert(highlights, { line = #lines - 1, col = 2, end_col = 13, hl = "TelescopeResultsComment" })
             else
@@ -334,6 +415,14 @@ return {
               end
             end
 
+            if #row.body > 0 then
+              table.insert(lines, "")
+              table.insert(lines, "  Task (" .. worktree_tree.TASK_FILE .. ")")
+              table.insert(highlights, { line = #lines - 1, col = 2, end_col = #lines[#lines], hl = "TelescopeResultsIdentifier" })
+              table.insert(lines, "")
+              for _, l in ipairs(row.body) do table.insert(lines, "  " .. l) end
+            end
+
             vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
             for _, hl in ipairs(highlights) do
               vim.api.nvim_buf_set_extmark(bufnr, preview_ns, hl.line, hl.col, { end_col = hl.end_col, hl_group = hl.hl })
@@ -355,10 +444,15 @@ return {
           prompt_title = "Worktrees",
           previewer = worktree_previewer,
           finder = make_finder(),
-          sorter = conf.generic_sorter({}),
+          sorter = tree_sorter,
+          sorting_strategy = "ascending", -- the tree reads top-down
           attach_mappings = function(prompt_bufnr, map)
             actions.select_default:replace(function()
               local selection = action_state.get_selected_entry()
+              if selection and not selection.worktree then
+                vim.notify("This worktree was removed", vim.log.levels.INFO)
+                return
+              end
               if selection and selection.worktree.prunable then
                 vim.notify("Worktree directory is missing: " .. selection.value, vim.log.levels.WARN)
                 return
@@ -373,7 +467,7 @@ return {
               local selection = action_state.get_selected_entry()
               if not selection then return end
               local wt = selection.worktree
-              if removing[wt.path] then return end
+              if not wt or selection.row.main or removing[wt.path] then return end
               local what = wt.branch and (wt.name .. " and its branch") or wt.name
               local confirmed = vim.fn.input("Delete worktree " .. what .. "? [y/n]: ")
               if confirmed:lower():sub(1, 1) ~= "y" then

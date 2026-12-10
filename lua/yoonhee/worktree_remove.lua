@@ -117,8 +117,21 @@ function M.start(wt, on_done)
     table.insert(steps, { cmd = { "git", "--git-dir=" .. common, "branch", "-D", wt.branch }, label = "git branch -D", optional = true })
   end
 
+  -- Keep task.md (lua/yoonhee/worktree_tree.lua) so the picker can still show
+  -- this worktree above its children. Copied now, dropped again on failure.
+  local tree = require("yoonhee.worktree_tree")
+  local task = strip_slash(path) .. "/" .. tree.TASK_FILE
+  local archived
+  if vim.uv.fs_stat(task) then
+    local dir = tree.archive_dir(strip_slash(path))
+    vim.fn.mkdir(dir, "p")
+    archived = dir .. "/" .. vim.fn.fnamemodify(strip_slash(path), ":t") .. ".md"
+    if not vim.uv.fs_copyfile(task, archived) then archived = nil end
+  end
+
   set_message(path, "🧹 removing " .. name)
   run_steps(steps, function(why)
+    if archived then os.remove(archived) end
     -- git's message repeats the full path; too long for the statusline.
     why = why:gsub("^git worktree remove: fatal: .- contains modified or untracked files.*", "uncommitted changes")
     set_message(path, "❌ " .. name .. " not removed — " .. why, FAIL_MS)
