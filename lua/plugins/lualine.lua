@@ -18,7 +18,18 @@ return {
     "nvim-lualine/lualine.nvim",
     dependencies = { "nvim-tree/nvim-web-devicons", "lewis6991/gitsigns.nvim" },
     config = function()
+      -- Background worktree removal from <M-d> in the <leader>gw picker. Also
+      -- in inactive_sections: while the picker has focus, every window's
+      -- statusline is drawn as inactive.
+      local worktree_remove = {
+        function() return require("yoonhee.worktree_remove").status() end,
+        color = "WarningMsg",
+      }
       require("lualine").setup({
+        inactive_sections = {
+          lualine_c = { "filename" },
+          lualine_x = { worktree_remove, "location" },
+        },
         sections = {
           lualine_b = { "branch" },
           lualine_c = {
@@ -31,6 +42,10 @@ return {
                 return vim.b.gitsigns_blame_line ~= nil
               end,
             },
+          },
+          lualine_x = {
+            worktree_remove,
+            "encoding", "fileformat", "filetype",
           },
         },
       })

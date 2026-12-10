@@ -1,0 +1,61 @@
+-- Regression tests for background worktree removal (lua/yoonhee/worktree_remove.lua,
+-- <M-d> in the <leader>gw picker). Run with tests/run.sh. Builds a throwaway
+-- repo with a second worktree on its own branch.
+local WR = require("yoonhee.worktree_remove")
+
+local function sh(dir, cmd)
+  local res = vim.system({ "sh", "-c", cmd }, { cwd = dir, text = true }):wait()
+  assert(res.code == 0, cmd .. ": " .. (res.stderr or ""))
+  return res.stdout
+end
+
+local function branch_exists(repo, branch)
+  return vim.system({ "git", "rev-parse", "--verify", "-q", "refs/heads/" .. branch }, { cwd = repo }):wait().code == 0
+end
+
+describe("worktree_remove.start", function()
+  local dir, main, feat, killed, orig_kill
+
+  before_each(function()
+    local claude_tmux = require("yoonhee.claude_tmux")
+    orig_kill = claude_tmux.kill
+    killed = nil
+    claude_tmux.kill = function(name) killed = name end
+    dir = vim.fn.resolve(vim.fn.tempname())
+    main, feat = dir .. "/main", dir .. "/feat"
+    vim.fn.mkdir(main, "p")
+    sh(main, "git init -q -b main && git config user.name t && git config user.email t@t"
+      .. " && echo a > a.txt && git add . && git commit -qm init"
+      .. " && git worktree add -q -b feat-branch " .. feat)
+  end)
+
+  after_each(function()
+    require("yoonhee.claude_tmux").kill = orig_kill
+    for k in pairs(WR._test.messages) do WR._test.messages[k] = nil end
+    vim.fn.delete(dir, "rf")
+  end)
+
+  it("returns at once, then removes the folder and the branch", function()
+    local done = false
+    WR.start({ path = feat, name = "feat-branch", branch = "feat-branch" }, function() done = true end)
+    assert.truthy(WR.status():find("removing feat%-branch"))
+    assert.truthy(vim.wait(5000, function() return done end))
+    assert.equals(0, vim.fn.isdirectory(feat))
+    assert.equals("", WR.status())
+    assert.falsy(branch_exists(main, "feat-branch"))
+    vim.wait(100, function() return killed ~= nil end)
+    assert.truthy(killed)
+  end)
+
+  it("keeps folder and branch when the worktree has uncommitted changes", function()
+    vim.fn.writefile({ "dirty" }, feat .. "/a.txt")
+    local done = false
+    WR.start({ path = feat, name = "feat-branch", branch = "feat-branch" }, function() done = true end)
+    assert.truthy(vim.wait(5000, function() return done end))
+    assert.truthy(WR.status():find("not removed"))
+    assert.equals("❌ feat-branch not removed — uncommitted changes", WR.status())
+    assert.equals(1, vim.fn.isdirectory(feat))
+    assert.truthy(branch_exists(main, "feat-branch"))
+    assert.falsy(killed)
+  end)
+end)

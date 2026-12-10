@@ -190,36 +190,6 @@ local function list_worktrees()
   return result
 end
 
--- Bazel keeps each workspace's build output in its own folder under
--- ~/.cache/bazel/_bazel_$USER/, and removing the worktree leaves it behind.
--- Each of those folders has a DO_NOT_BUILD_HERE file holding the workspace
--- path, so this finds the Bazel workspaces built inside `path`.
-local function bazel_workspaces_in(path)
-  local user = vim.uv.os_get_passwd().username
-  local found = {}
-  for _, marker in ipairs(vim.fn.glob(vim.fn.expand("~/.cache/bazel/_bazel_" .. user) .. "/*/DO_NOT_BUILD_HERE", false, true)) do
-    local ok, lines = pcall(vim.fn.readfile, marker, "", 1)
-    local ws = ok and lines[1] and strip_slash(lines[1])
-    if ws and (ws == path or vim.startswith(ws, path .. "/")) and vim.fn.isdirectory(ws) == 1 then
-      table.insert(found, ws)
-    end
-  end
-  return found
-end
-
--- Must run before the worktree is removed: bazel needs the workspace folder
--- to find its output folder.
-local function bazel_expunge(path)
-  for _, ws in ipairs(bazel_workspaces_in(path)) do
-    print(" bazel clean --expunge in " .. ws .. " ...")
-    vim.cmd("redraw")
-    local res = vim.system({ "bazel", "clean", "--expunge" }, { cwd = ws }):wait()
-    if res.code ~= 0 then
-      vim.notify("bazel clean --expunge failed in " .. ws .. ":\n" .. (res.stderr or ""), vim.log.levels.WARN)
-    end
-  end
-end
-
 local function switch_to_worktree_tab(path)
   local abs_path = strip_slash(vim.fn.fnamemodify(path, ":p"))
 
@@ -290,6 +260,8 @@ return {
         local worktrees = list_worktrees()
         local paths = vim.tbl_map(function(wt) return wt.path end, worktrees)
         local status = claude_status_by_worktree(paths)
+        local removing = {} -- paths being removed in the background by <M-d>
+        local failed = {} -- path -> why the last <M-d> kept it (shown for a few seconds)
 
         local function make_finder()
           return finders.new_table({
@@ -302,7 +274,11 @@ return {
                 worktree = wt,
                 windows = tab_windows[wt.path],
                 claude = st,
-                display = CLAUDE[st.state].icon .. " " .. wt.name .. (wt.prunable and "  [missing]" or ""),
+                display = (removing[wt.path] and "🧹" or failed[wt.path] and "❌" or CLAUDE[st.state].icon)
+                  .. " " .. wt.name
+                  .. (removing[wt.path] and "  [removing]"
+                    or failed[wt.path] and ("  [not removed: " .. failed[wt.path] .. "]")
+                    or wt.prunable and "  [missing]" or ""),
               }
             end,
           })
@@ -365,7 +341,17 @@ return {
           end,
         })
 
-        local picker = pickers.new({}, {
+        -- Rebuild the list in place, keeping the selected row (see the
+        -- completion callback below).
+        local picker, restore_path
+        local function refresh_picker()
+          if not vim.api.nvim_buf_is_valid(picker.prompt_bufnr or -1) then return end
+          local selection = picker:get_selection()
+          restore_path = selection and selection.value
+          picker:refresh(make_finder(), { reset_prompt = false })
+        end
+
+        picker = pickers.new({}, {
           prompt_title = "Worktrees",
           previewer = worktree_previewer,
           finder = make_finder(),
@@ -387,33 +373,32 @@ return {
               local selection = action_state.get_selected_entry()
               if not selection then return end
               local wt = selection.worktree
-              local confirmed = vim.fn.input("Delete worktree " .. wt.name .. "? [y/n]: ")
+              if removing[wt.path] then return end
+              local what = wt.branch and (wt.name .. " and its branch") or wt.name
+              local confirmed = vim.fn.input("Delete worktree " .. what .. "? [y/n]: ")
               if confirmed:lower():sub(1, 1) ~= "y" then
                 print(" Cancelled")
                 return
               end
-              actions.close(prompt_bufnr)
-              -- Name it now: it is built from the real path, which is gone after removal.
-              local claude_tmux = require("yoonhee.claude_tmux")
-              local claude_session = claude_tmux.session_name(wt.path)
-              bazel_expunge(wt.path)
-              vim.fn.system({ "git", "worktree", "remove", wt.path })
-              if vim.v.shell_error ~= 0 then
-                local force = vim.fn.input("Remove failed. Force delete? [y/n]: ")
-                if force:lower():sub(1, 1) ~= "y" then return end
-                vim.fn.system({ "git", "worktree", "remove", "--force", wt.path })
-                if vim.v.shell_error ~= 0 then
-                  vim.notify("Could not remove worktree " .. wt.path, vim.log.levels.ERROR)
-                  return
+              -- Stay in the picker: mark the row now, drop it once removed.
+              local worktree_remove = require("yoonhee.worktree_remove")
+              removing[wt.path] = true
+              failed[wt.path] = nil
+              refresh_picker()
+              worktree_remove.start(wt, vim.schedule_wrap(function(err)
+                removing[wt.path] = nil
+                if err then
+                  failed[wt.path] = err
+                  vim.defer_fn(function()
+                    if failed[wt.path] ~= err then return end
+                    failed[wt.path] = nil
+                    refresh_picker()
+                  end, worktree_remove.FAIL_MS)
                 end
-              end
-              claude_tmux.kill(claude_session) -- stop a Claude left running in the deleted folder
-              if not wt.branch then return end -- detached HEAD: no branch to delete
-              local delete_branch = vim.fn.input("Also delete branch " .. wt.branch .. "? [y/n]: ")
-              if delete_branch:lower():sub(1, 1) == "y" then
-                vim.fn.system({ "git", "branch", "-D", wt.branch })
-                print(" Branch deleted")
-              end
+                worktrees = list_worktrees()
+                paths = vim.tbl_map(function(w) return w.path end, worktrees)
+                refresh_picker()
+              end))
             end
 
             map("i", "<m-d>", delete_worktree)
@@ -424,7 +409,6 @@ return {
 
         -- Live Claude status: re-check every second while the picker is open,
         -- and rebuild the list only when a state changed, keeping the selection.
-        local restore_path
         picker:register_completion_callback(function(p)
           if not restore_path then return end
           local path = restore_path
@@ -448,9 +432,7 @@ return {
           local new_status = claude_status_by_worktree(paths)
           if vim.deep_equal(new_status, status) then return end
           status = new_status
-          local selection = picker:get_selection()
-          restore_path = selection and selection.value
-          picker:refresh(make_finder(), { reset_prompt = false })
+          refresh_picker()
         end))
 
         picker:find()
