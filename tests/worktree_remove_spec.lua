@@ -47,6 +47,26 @@ describe("worktree_remove.start", function()
     assert.truthy(killed)
   end)
 
+  it("moves task.md to .archive/ when the worktree is removed", function()
+    sh(main, "echo task.md >> .git/info/exclude")
+    vim.fn.writefile({ "---", "title: Feat", "---" }, feat .. "/task.md")
+    local done = false
+    WR.start({ path = feat, name = "feat-branch", branch = "feat-branch" }, function() done = true end)
+    assert.truthy(vim.wait(5000, function() return done end))
+    assert.equals(0, vim.fn.isdirectory(feat))
+    assert.same({ "---", "title: Feat", "---" }, vim.fn.readfile(dir .. "/.archive/feat.md"))
+  end)
+
+  it("drops the archived task.md again when removal fails", function()
+    vim.fn.writefile({ "dirty" }, feat .. "/a.txt")
+    vim.fn.writefile({ "---", "title: Feat", "---" }, feat .. "/task.md")
+    local done = false
+    WR.start({ path = feat, name = "feat-branch", branch = "feat-branch" }, function() done = true end)
+    assert.truthy(vim.wait(5000, function() return done end))
+    assert.equals(1, vim.fn.filereadable(feat .. "/task.md"))
+    assert.equals(0, vim.fn.filereadable(dir .. "/.archive/feat.md"))
+  end)
+
   it("keeps folder and branch when the worktree has uncommitted changes", function()
     vim.fn.writefile({ "dirty" }, feat .. "/a.txt")
     local done = false
