@@ -32,6 +32,19 @@ function M.list()
   return sessions
 end
 
+-- { [pid] = session name } for the process each pane runs (claude itself,
+-- as scripts/claude-tmux.sh starts it).
+function M.pane_pids()
+  local ok, out = tmux({ "list-panes", "-a", "-F", "#{pane_pid}\t#{session_name}" })
+  if not ok then return {} end
+  local panes = {}
+  for _, line in ipairs(out) do
+    local pid, name = line:match("^(%d+)\t(.*)$")
+    if pid then panes[tonumber(pid)] = name end
+  end
+  return panes
+end
+
 function M.kill(name)
   return (tmux({ "kill-session", "-t", "=" .. name }))
 end

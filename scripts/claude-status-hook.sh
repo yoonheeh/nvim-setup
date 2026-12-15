@@ -21,7 +21,11 @@ case "$event" in
   UserPromptSubmit)          state=working ;;
   PreToolUse)                state=tool ;;
   PermissionRequest)         state=permission ;;
-  PostToolUse|PostToolUseFailure|PermissionDenied|SubagentStop) state=working ;;
+  PostToolUse|PostToolUseFailure|PermissionDenied) state=working ;;
+  # Not SubagentStop: it also fires when Claude's own background requests
+  # finish (e.g. the "while you were away" summary, minutes after Stop), and
+  # no Stop follows, so the session would show "working" for good. A subagent
+  # that ends mid-turn is followed by PostToolUse for its Agent tool anyway.
   Stop|StopFailure)          state=done ;;
   Notification)
     case "$(jq -r '.notification_type // empty' <<<"$input")" in
