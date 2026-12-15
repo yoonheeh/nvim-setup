@@ -188,7 +188,7 @@ M.INBOX = {
   { id = "priority",  title = "⭐ Priority" },
   { id = "attention", title = "❓ Needs your attention" },
 }
-M.ALL = { id = "all", title = "── All worktrees ──" }
+M.ALL = { id = "all", title = "🌳 All worktrees" }
 
 -- Tools that wait for an answer from you rather than run.
 local ASKS_YOU = { AskUserQuestion = true, ExitPlanMode = true }
