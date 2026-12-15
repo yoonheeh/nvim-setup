@@ -93,9 +93,22 @@ local function guess_from_transcript(cwd)
   return "working"
 end
 
--- List of { cwd, state, tool } for every live Claude session.
+-- tmux session (on the nvim-claude server) that pid runs in, or nil. Looks
+-- a few parents up in case claude was started from a shell in the pane.
+local function tmux_session_of(pid, panes)
+  for _ = 1, 4 do
+    if not pid or pid <= 1 then return nil end
+    if panes[pid] then return panes[pid] end
+    local ok, stat = pcall(vim.fn.readfile, "/proc/" .. pid .. "/stat", "", 1)
+    pid = ok and stat[1] and tonumber(stat[1]:match("^%d+ %b() %S+ (%d+)")) or nil
+  end
+end
+
+-- List of { cwd, tmux, state, tool } for every live Claude session; tmux is
+-- the nvim-claude tmux session it runs in, if any.
 local function claude_sessions()
   local procs = claude_processes()
+  local panes = require("yoonhee.claude_tmux").pane_pids()
   local running_cwds = {}
   for _, cwd in pairs(procs) do running_cwds[cwd] = true end
 
@@ -119,7 +132,10 @@ local function claude_sessions()
           and is_interrupt(last_turn_entry(s.transcript_path)) then
           state = "done"
         end
-        table.insert(sessions, { cwd = cwd, state = state, tool = s.tool ~= vim.NIL and s.tool or nil })
+        table.insert(sessions, {
+          cwd = cwd, tmux = tmux_session_of(pid, panes),
+          state = state, tool = s.tool ~= vim.NIL and s.tool or nil,
+        })
         covered[pid or cwd] = true
       end
     end
@@ -127,23 +143,32 @@ local function claude_sessions()
 
   for pid, cwd in pairs(procs) do
     if not covered[pid] and not covered[cwd] then
-      table.insert(sessions, { cwd = cwd, state = guess_from_transcript(cwd) })
+      table.insert(sessions, { cwd = cwd, tmux = tmux_session_of(pid, panes), state = guess_from_transcript(cwd) })
     end
   end
   return sessions
 end
 
--- { [worktree_path] = { state, tool } }. A session belongs to the worktree
--- with the longest path containing its cwd, so Claude started in a
--- subdirectory still counts.
+-- { [worktree_path] = { state, tool } }. A session started from the
+-- picker belongs to the worktree its tmux session is named after, even after
+-- Claude moves to another folder (e.g. EnterWorktree). Other sessions belong
+-- to the worktree with the longest path containing their cwd, so Claude
+-- started in a subdirectory still counts.
 local function claude_status_by_worktree(worktree_paths)
+  local claude_tmux = require("yoonhee.claude_tmux")
+  local tmux_names = {}
+  for _, wt in ipairs(worktree_paths) do tmux_names[wt] = claude_tmux.session_name(wt) end
   local status = {}
   for _, s in ipairs(claude_sessions()) do
     local best
     for _, wt in ipairs(worktree_paths) do
-      if (s.cwd == wt or vim.startswith(s.cwd, wt .. "/")) and (not best or #wt > #best) then
-        best = wt
+      local match
+      if s.tmux then -- also "<name>-<suffix>", for a second session in the same folder
+        match = s.tmux == tmux_names[wt] or vim.startswith(s.tmux, tmux_names[wt] .. "-")
+      else
+        match = s.cwd == wt or vim.startswith(s.cwd, wt .. "/")
       end
+      if match and (not best or #wt > #best) then best = wt end
     end
     if best then
       local cur = status[best]
