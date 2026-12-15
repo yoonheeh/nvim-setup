@@ -183,6 +183,30 @@ local function claude_status_by_worktree(worktree_paths)
   return status
 end
 
+-- ── Colors ──────────────────────────────────────────────────────────────────
+-- Taken from the colorscheme's own groups each time the picker opens, so
+-- they follow a colorscheme change.
+
+local HEADER_HL = {
+  priority = "WorktreePickerPriority",
+  attention = "WorktreePickerAttention",
+  all = "WorktreePickerAll",
+}
+
+local LAYOUT = { width = 0.95, height = 0.9, preview_width = 0.4, preview_cutoff = 120 }
+
+local function set_picker_highlights()
+  local function fg(name)
+    return vim.api.nvim_get_hl(0, { name = name, link = false }).fg
+  end
+  vim.api.nvim_set_hl(0, "WorktreePickerPriority", { fg = fg("DiagnosticWarn"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerAttention", { fg = fg("DiagnosticError"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerAll", { fg = fg("Title") or fg("Normal"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerCount", { link = "Comment" })
+  vim.api.nvim_set_hl(0, "WorktreePickerRule", { link = "NonText" })
+  vim.api.nvim_set_hl(0, "WorktreePickerMuted", { link = "TelescopeResultsComment" })
+end
+
 -- ── Worktrees ───────────────────────────────────────────────────────────────
 
 -- Parses `git worktree list --porcelain` (handles spaces in paths, detached
@@ -292,6 +316,7 @@ return {
 
         local worktree_tree = require("yoonhee.worktree_tree")
         local entry_display = require("telescope.pickers.entry_display")
+        set_picker_highlights()
 
         -- "12-08" this year, "2025-05-15" before.
         local function short_date(created)
@@ -303,18 +328,24 @@ return {
         -- What needs you first, then every worktree as trees
         -- (worktree_tree.listing in lua/yoonhee/worktree_tree.lua):
         --   ⭐ Priority / ❓ Needs your attention: flat, with ↳ the parent;
-        --   ── All worktrees ──: each under the one it was spun off from.
+        --   🌳 All worktrees: each under the one it was spun off from.
+        -- Each heading shows how many worktrees are under it.
         -- Columns: Claude icon | ticket | title | ↳ parent | age of Claude's
-        -- state (the created date when no Claude runs there). A note
-        -- ([removing], ...) replaces the last column.
+        -- state (the created date when no Claude runs there), or a note
+        -- (removing…, removed, ...) in its place | why <M-d> failed.
         local function make_finder()
           local items = worktree_tree.listing(worktree_tree.build(worktrees), status)
           local key_width, parent_width = 1, 1
+          local header
           for i, item in ipairs(items) do
             item.order = i
             local row = item.row
-            if row then
-              row.key = row.main and "main" or row.ticket or "·"
+            if item.header then
+              header = item
+              header.count = 0
+            elseif row then
+              if row.wt then header.count = header.count + 1 end
+              row.key = row.main and "main" or row.ticket or "no ticket"
               item.lead = item.inbox and "" or row.prefix
               key_width = math.max(key_width, vim.fn.strdisplaywidth(item.lead .. row.key))
               if item.inbox and row.parent_node then
@@ -323,22 +354,43 @@ return {
               end
             end
           end
+          -- The title gets what's left of the list's width: 95% of the screen
+          -- (LAYOUT), less the preview when the screen is wide enough to show
+          -- it, the borders and the "> " caret.
+          parent_width = math.min(parent_width, 16)
+          local list_width = math.floor(vim.o.columns * LAYOUT.width) - 4
+          if vim.o.columns >= LAYOUT.preview_cutoff then
+            list_width = list_width - math.floor(vim.o.columns * LAYOUT.width * LAYOUT.preview_width) - 2
+          end
+          local title_width = math.max(30, list_width - 2 - key_width - parent_width - 9 - 4)
           local displayer = entry_display.create({
             separator = " ",
-            items = { { width = 2 }, { width = key_width }, { width = 52 }, { width = math.min(parent_width, 16) }, { remaining = true } },
+            items = {
+              { width = 2 }, { width = key_width }, { width = title_width }, { width = parent_width },
+              { width = 9, right_justify = true }, { remaining = true },
+            },
           })
           local now = os.time()
           return finders.new_table({
             results = items,
             entry_maker = function(item)
               if item.header then
-                local text = "   " .. item.header.title
+                local title = item.header.title .. "  " .. item.count
+                -- A rule to the edge of the window (the rest is cut off).
+                local text = "   " .. title .. " " .. string.rep("─", 200)
+                local hl = HEADER_HL[item.header.id]
                 return {
                   value = "group:" .. item.header.id,
                   ordinal = "", -- hidden while typing
                   order = item.order,
                   header = item.header,
-                  display = function() return text, { { { 0, #text }, "TelescopeResultsTitle" } } end,
+                  display = function()
+                    return text, {
+                      { { 3, 3 + #item.header.title }, hl },
+                      { { 3 + #item.header.title, 3 + #title }, "WorktreePickerCount" },
+                      { { 3 + #title, #text }, "WorktreePickerRule" },
+                    }
+                  end,
                 }
               end
               local row = item.row
@@ -346,14 +398,19 @@ return {
               local path = wt and wt.path
               local st = path and status[path] or { state = "none" }
               local icon = removing[path] and "🧹" or failed[path] and "❌" or CLAUDE[st.state].icon
-              local title = row.main and ("main checkout (" .. wt.name .. ")") or row.title
-              local note = row.archived and "[removed]"
-                or removing[path] and "[removing]"
-                or failed[path] and ("[not removed: " .. failed[path] .. "]")
-                or wt.prunable and "[missing]" or nil
+              local title = row.main and ("main checkout · " .. wt.name:gsub("^%((.*)%)$", "%1")) or row.title
+              -- Short notes go where the age is; why <M-d> failed, after it.
+              local note = row.archived and "removed"
+                or removing[path] and "removing…"
+                or failed[path] and "kept"
+                or wt.prunable and "missing" or nil
               local dim = row.archived and "Comment" or nil
-              local last = note and { note, dim or "WarningMsg" }
-                or { st.ts and worktree_tree.age(st.ts, now) or short_date(row.created), "TelescopeResultsComment" }
+              local when = st.ts and worktree_tree.age(st.ts, now) or short_date(row.created)
+              -- Tree lines in the rule color, so the ticket keys stand out.
+              local lead, key_hl = item.lead, row.ticket and "TelescopeResultsIdentifier" or "WorktreePickerMuted"
+              local function key_highlights()
+                return { { { 0, #lead }, "WorktreePickerRule" }, { { #lead, #lead + #row.key }, dim or key_hl } }
+              end
               return {
                 value = path or row.file,
                 ordinal = table.concat({ row.ticket or "", row.name, row.title }, " "),
@@ -365,8 +422,10 @@ return {
                 claude = st,
                 display = function()
                   return displayer({
-                    icon, { item.lead .. row.key, dim or "TelescopeResultsIdentifier" }, { title, dim },
-                    { item.parent_label or "", "TelescopeResultsComment" }, last,
+                    icon, { lead .. row.key, key_highlights }, { title, dim },
+                    { item.parent_label or "", "WorktreePickerMuted" },
+                    { note or when, note and (dim or "WarningMsg") or "WorktreePickerMuted" },
+                    { failed[path] or "", "WarningMsg" },
                   })
                 end,
               }
@@ -501,7 +560,9 @@ return {
 
         picker = pickers.new({}, {
           prompt_title = "Worktrees",
-          results_title = "<M-p> priority   <M-d> delete",
+          results_title = "<CR> open   <M-p> priority   <M-d> delete",
+          layout_strategy = "horizontal",
+          layout_config = LAYOUT,
           default_selection_index = 2, -- the first row is a heading
           previewer = worktree_previewer,
           finder = make_finder(),
