@@ -102,4 +102,82 @@ describe("worktree_tree", function()
       assert.truthy(vim.tbl_contains(names, n) or vim.tbl_contains(names, "└─ " .. n), n)
     end
   end)
+
+  describe("listing", function()
+    -- Headings and row names, the way the picker lists them; inbox rows get "> ".
+    local function listing(items)
+      return vim.tbl_map(function(i)
+        if i.header then return "# " .. i.header.id end
+        return (i.inbox and "> " or i.row.prefix) .. i.row.name
+      end, items)
+    end
+
+    it("puts priority and waiting worktrees first, then every worktree as trees", function()
+      add("abc-1-asks", task({ "created: 2026-12-01" }))
+      add("abc-2-asked-later", task({ "parent: abc-1-asks", "created: 2026-12-02" }))
+      add("abc-3-tool", task({ "parent: abc-1-asks", "created: 2026-12-03" }))
+      add("abc-4-question", task({ "created: 2026-12-04" }))
+      add("abc-5-starred-old", task({ "priority: true", "created: 2026-12-05" }))
+      add("abc-6-starred-new", task({ "priority: true", "parent: abc-5-starred-old", "created: 2026-12-06" }))
+      local p = function(n) return dir .. "/worktrees/" .. n end
+      local status = {
+        [p("abc-1-asks")] = { state = "permission", ts = 100 },
+        [p("abc-2-asked-later")] = { state = "permission", ts = 200 },
+        [p("abc-3-tool")] = { state = "tool", tool = "Bash", ts = 300 },
+        [p("abc-4-question")] = { state = "tool", tool = "AskUserQuestion", ts = 150 },
+        [p("abc-5-starred-old")] = { state = "permission", ts = 100 }, -- priority wins
+        [p("abc-6-starred-new")] = { state = "done", ts = 400 },
+      }
+      local items = T.listing(T.build(wts), status)
+      assert.same({
+        "# priority", "> abc-6-starred-new", "> abc-5-starred-old",
+        "# attention", "> abc-1-asks", "> abc-4-question", "> abc-2-asked-later",
+        "# all",
+        "repo",
+        "abc-1-asks", "├─ abc-2-asked-later", "└─ abc-3-tool",
+        "abc-4-question",
+        "abc-5-starred-old", "└─ abc-6-starred-new",
+      }, listing(items))
+      assert.equals(items[2].row, items[#items].row) -- the same worktree, listed twice
+    end)
+
+    it("leaves out empty inbox groups and keeps removed parents in the tree", function()
+      write(dir .. "/worktrees/.archive/def-1-gone.md", task({ "created: 2026-12-01" }))
+      add("abc-1-kid", task({ "parent: def-1-gone", "created: 2026-12-02" }))
+      local items = T.listing(T.build(wts), { [dir .. "/worktrees/abc-1-kid"] = { state = "done", ts = 1 } })
+      assert.same({ "# all", "repo", "def-1-gone", "└─ abc-1-kid" }, listing(items))
+      assert.equals("def-1-gone", items[4].row.parent_node.name)
+    end)
+
+    it("formats the age of Claude's state", function()
+      assert.equals("", T.age(nil, 1000))
+      assert.equals("0m", T.age(1000, 1030))
+      assert.equals("12m", T.age(0, 12 * 60))
+      assert.equals("3h", T.age(0, 3 * 3600 + 59))
+      assert.equals("2d", T.age(0, 2 * 86400))
+    end)
+  end)
+
+  describe("set_field", function()
+    it("adds, replaces and removes a field, keeping the rest", function()
+      local f = dir .. "/t.md"
+      write(f, task({ "ticket: ABC-1" }, { "", "body" }))
+      T.set_field(f, "priority", "true")
+      assert.same(task({ "ticket: ABC-1", "priority: true" }, { "", "body" }), vim.fn.readfile(f))
+      T.set_field(f, "priority", "later")
+      assert.same(task({ "ticket: ABC-1", "priority: later" }, { "", "body" }), vim.fn.readfile(f))
+      T.set_field(f, "priority", nil)
+      assert.same(task({ "ticket: ABC-1" }, { "", "body" }), vim.fn.readfile(f))
+    end)
+
+    it("creates the file, or front matter above an existing body", function()
+      vim.fn.mkdir(dir, "p") -- the worktree folder; always there in real use
+      T.set_field(dir .. "/new.md", "priority", "true")
+      assert.same(task({ "priority: true" }), vim.fn.readfile(dir .. "/new.md"))
+      write(dir .. "/plain.md", { "just notes" })
+      T.set_field(dir .. "/plain.md", "priority", "true")
+      assert.same(task({ "priority: true" }, { "just notes" }), vim.fn.readfile(dir .. "/plain.md"))
+      assert.truthy(T.read_task(dir .. "/plain.md").priority == "true")
+    end)
+  end)
 end)
