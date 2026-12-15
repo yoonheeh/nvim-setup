@@ -11,6 +11,7 @@
 --   url: https://example.atlassian.net/browse/ABC-124
 --   parent: abc-123-fix-login    (the parent's folder name)
 --   created: 2026-12-08
+--   priority: true                (set with <M-p> in the picker)
 --   ---
 --   (free text: the spinoff handoff)
 --
@@ -72,6 +73,7 @@ local function node_for(name, task, extra)
     url = task.url,
     parent = task.parent,
     created = task.created or "",
+    priority = task.priority == "true",
     body = task.body or {},
     kids = {},
   }
@@ -80,7 +82,7 @@ end
 
 -- worktrees: list_worktrees() entries ({ path, name, ... }), in git's order;
 -- the first is the main checkout. Returns the rows to show, in order:
--- { name, ticket, title, url?, created, body, parent, kids, prefix, wt?, main?, archived?, file? }
+-- { name, ticket, title, url?, created, priority, parent_node?, body, parent, kids, prefix, wt?, main?, archived?, file? }
 -- `wt` is the worktree entry for a live worktree; `archived` rows are removed
 -- worktrees kept only because a live worktree hangs below them.
 function M.build(worktrees)
@@ -120,6 +122,7 @@ function M.build(worktrees)
     end
     if parent and not node.main then
       table.insert(parent.kids, node)
+      node.parent_node = parent
     else
       table.insert(roots, node)
     end
@@ -152,6 +155,97 @@ function M.build(worktrees)
   end
   walk(roots, nil)
   return rows
+end
+
+-- Set `key: value` in the front matter of a task.md, or remove the key when
+-- value is nil. Creates the file, or the front matter, if missing; the body
+-- is kept as it is.
+function M.set_field(file, key, value)
+  local ok, lines = pcall(vim.fn.readfile, file)
+  if not ok then lines = {} end
+  if lines[1] ~= "---" then
+    lines = vim.list_extend({ "---", "---" }, lines)
+  end
+  local close
+  for i = 2, #lines do
+    if lines[i] == "---" then close = i; break end
+  end
+  if not close then -- unterminated front matter: close it at the end
+    table.insert(lines, "---")
+    close = #lines
+  end
+  for i = close - 1, 2, -1 do
+    if lines[i]:match("^" .. key .. ":") then table.remove(lines, i); close = close - 1 end
+  end
+  if value ~= nil then table.insert(lines, close, key .. ": " .. value) end
+  vim.fn.writefile(lines, file)
+end
+
+-- ── Inbox ───────────────────────────────────────────────────────────────────
+-- The picker lists what needs you first, flat, then every worktree as trees.
+
+M.INBOX = {
+  { id = "priority",  title = "⭐ Priority" },
+  { id = "attention", title = "❓ Needs your attention" },
+}
+M.ALL = { id = "all", title = "🌳 All worktrees" }
+
+-- Tools that wait for an answer from you rather than run.
+local ASKS_YOU = { AskUserQuestion = true, ExitPlanMode = true }
+
+-- Inbox group of a worktree, or nil. st: { state, tool, ts } of the Claude
+-- session in it, or nil.
+function M.inbox_of(row, st)
+  if row.priority then return "priority" end
+  local state = st and st.state
+  if state == "permission" or (state == "tool" and ASKS_YOU[st.tool]) then return "attention" end
+end
+
+-- rows: from M.build; status: { [worktree path] = { state, tool, ts } }.
+-- Returns the list to show: { header = group } entries and
+-- { row = row, inbox = true|nil } entries. The inbox groups come first,
+-- flat, leaving out empty ones; then every row from M.build in tree order,
+-- so a worktree in the inbox is listed twice. Priority puts the latest
+-- change first; "Needs your attention" whoever has waited longest.
+function M.listing(rows, status)
+  local groups = {}
+  for _, row in ipairs(rows) do
+    local st = row.wt and status[row.wt.path]
+    row.ts = st and st.ts
+    local id = row.wt and M.inbox_of(row, st)
+    if id then
+      groups[id] = groups[id] or {}
+      table.insert(groups[id], row)
+    end
+  end
+  local out = {}
+  for _, group in ipairs(M.INBOX) do
+    local list = groups[group.id]
+    if list then
+      table.sort(list, function(a, b)
+        if a.ts ~= b.ts then
+          if not a.ts or not b.ts then return a.ts ~= nil end -- unknown time last
+          if group.id == "attention" then return a.ts < b.ts end
+          return a.ts > b.ts
+        end
+        return a.name < b.name
+      end)
+      table.insert(out, { header = group })
+      for _, row in ipairs(list) do table.insert(out, { row = row, inbox = true }) end
+    end
+  end
+  table.insert(out, { header = M.ALL })
+  for _, row in ipairs(rows) do table.insert(out, { row = row }) end
+  return out
+end
+
+-- "0m", "12m", "3h", "2d" since ts; "" if unknown.
+function M.age(ts, now)
+  if not ts then return "" end
+  local mins = math.max(0, math.floor(((now or os.time()) - ts) / 60))
+  if mins < 60 then return mins .. "m" end
+  if mins < 24 * 60 then return math.floor(mins / 60) .. "h" end
+  return math.floor(mins / (24 * 60)) .. "d"
 end
 
 return M

@@ -81,16 +81,16 @@ local function guess_from_transcript(cwd)
     local st = vim.uv.fs_stat(f)
     if st and st.mtime.sec > newest_mtime then newest, newest_mtime = f, st.mtime.sec end
   end
-  if not newest then return "working" end
+  if not newest then return "working", nil end
   local msg = last_turn_entry(newest)
-  if not msg then return "working" end
-  if is_interrupt(msg) then return "done" end
+  if not msg then return "working", newest_mtime end
+  if is_interrupt(msg) then return "done", newest_mtime end
   if msg.type == "assistant" then
     local sr = msg.message and msg.message.stop_reason
-    if sr == "end_turn" or sr == "stop_sequence" or sr == "max_tokens" then return "done" end
-    if sr == "tool_use" then return "tool" end
+    if sr == "end_turn" or sr == "stop_sequence" or sr == "max_tokens" then return "done", newest_mtime end
+    if sr == "tool_use" then return "tool", newest_mtime end
   end
-  return "working"
+  return "working", newest_mtime
 end
 
 -- tmux session (on the nvim-claude server) that pid runs in, or nil. Looks
@@ -104,8 +104,9 @@ local function tmux_session_of(pid, panes)
   end
 end
 
--- List of { cwd, tmux, state, tool } for every live Claude session; tmux is
--- the nvim-claude tmux session it runs in, if any.
+-- List of { cwd, tmux, state, tool, ts } for every live Claude session; tmux
+-- is the nvim-claude tmux session it runs in, if any; ts is when the state
+-- was recorded (seconds since the epoch), or nil if unknown.
 local function claude_sessions()
   local procs = claude_processes()
   local panes = require("yoonhee.claude_tmux").pane_pids()
@@ -135,6 +136,7 @@ local function claude_sessions()
         table.insert(sessions, {
           cwd = cwd, tmux = tmux_session_of(pid, panes),
           state = state, tool = s.tool ~= vim.NIL and s.tool or nil,
+          ts = type(s.ts) == "number" and s.ts or nil,
         })
         covered[pid or cwd] = true
       end
@@ -143,13 +145,14 @@ local function claude_sessions()
 
   for pid, cwd in pairs(procs) do
     if not covered[pid] and not covered[cwd] then
-      table.insert(sessions, { cwd = cwd, tmux = tmux_session_of(pid, panes), state = guess_from_transcript(cwd) })
+      local state, ts = guess_from_transcript(cwd)
+      table.insert(sessions, { cwd = cwd, tmux = tmux_session_of(pid, panes), state = state, ts = ts })
     end
   end
   return sessions
 end
 
--- { [worktree_path] = { state, tool } }. A session started from the
+-- { [worktree_path] = { state, tool, ts } }. A session started from the
 -- picker belongs to the worktree its tmux session is named after, even after
 -- Claude moves to another folder (e.g. EnterWorktree). Other sessions belong
 -- to the worktree with the longest path containing their cwd, so Claude
@@ -173,11 +176,35 @@ local function claude_status_by_worktree(worktree_paths)
     if best then
       local cur = status[best]
       if not cur or PRIORITY[s.state] > PRIORITY[cur.state] then
-        status[best] = { state = s.state, tool = s.tool }
+        status[best] = { state = s.state, tool = s.tool, ts = s.ts }
       end
     end
   end
   return status
+end
+
+-- ── Colors ──────────────────────────────────────────────────────────────────
+-- Taken from the colorscheme's own groups each time the picker opens, so
+-- they follow a colorscheme change.
+
+local HEADER_HL = {
+  priority = "WorktreePickerPriority",
+  attention = "WorktreePickerAttention",
+  all = "WorktreePickerAll",
+}
+
+local LAYOUT = { width = 0.95, height = 0.9, preview_width = 0.4, preview_cutoff = 120 }
+
+local function set_picker_highlights()
+  local function fg(name)
+    return vim.api.nvim_get_hl(0, { name = name, link = false }).fg
+  end
+  vim.api.nvim_set_hl(0, "WorktreePickerPriority", { fg = fg("DiagnosticWarn"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerAttention", { fg = fg("DiagnosticError"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerAll", { fg = fg("Title") or fg("Normal"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerCount", { link = "Comment" })
+  vim.api.nvim_set_hl(0, "WorktreePickerRule", { link = "NonText" })
+  vim.api.nvim_set_hl(0, "WorktreePickerMuted", { link = "TelescopeResultsComment" })
 end
 
 -- ── Worktrees ───────────────────────────────────────────────────────────────
@@ -289,6 +316,7 @@ return {
 
         local worktree_tree = require("yoonhee.worktree_tree")
         local entry_display = require("telescope.pickers.entry_display")
+        set_picker_highlights()
 
         -- "12-08" this year, "2025-05-15" before.
         local function short_date(created)
@@ -297,47 +325,107 @@ return {
           return y == os.date("%Y") and md or created
         end
 
-        -- One row per worktree, laid out as trees (lua/yoonhee/worktree_tree.lua):
-        -- Claude icon | tree + ticket | title | date, or a note in place of the date.
+        -- What needs you first, then every worktree as trees
+        -- (worktree_tree.listing in lua/yoonhee/worktree_tree.lua):
+        --   ⭐ Priority / ❓ Needs your attention: flat, with ↳ the parent;
+        --   🌳 All worktrees: each under the one it was spun off from.
+        -- Each heading shows how many worktrees are under it.
+        -- Columns: Claude icon | ticket | title | ↳ parent | age of Claude's
+        -- state (the created date when no Claude runs there), or a note
+        -- (removing…, removed, ...) in its place | why <M-d> failed.
         local function make_finder()
-          local rows = worktree_tree.build(worktrees)
-          local key_width = 0
-          for i, row in ipairs(rows) do
-            row.order = i
-            row.key = row.main and "main" or row.ticket or "·"
-            key_width = math.max(key_width, vim.fn.strdisplaywidth(row.prefix .. row.key))
+          local items = worktree_tree.listing(worktree_tree.build(worktrees), status)
+          local key_width, parent_width = 1, 1
+          local header
+          for i, item in ipairs(items) do
+            item.order = i
+            local row = item.row
+            if item.header then
+              header = item
+              header.count = 0
+            elseif row then
+              if row.wt then header.count = header.count + 1 end
+              row.key = row.main and "main" or row.ticket or "no ticket"
+              item.lead = item.inbox and "" or row.prefix
+              key_width = math.max(key_width, vim.fn.strdisplaywidth(item.lead .. row.key))
+              if item.inbox and row.parent_node then
+                item.parent_label = "↳ " .. (row.parent_node.ticket or row.parent_node.name)
+                parent_width = math.max(parent_width, vim.fn.strdisplaywidth(item.parent_label))
+              end
+            end
           end
+          -- The title gets what's left of the list's width: 95% of the screen
+          -- (LAYOUT), less the preview when the screen is wide enough to show
+          -- it, the borders and the "> " caret.
+          parent_width = math.min(parent_width, 16)
+          local list_width = math.floor(vim.o.columns * LAYOUT.width) - 4
+          if vim.o.columns >= LAYOUT.preview_cutoff then
+            list_width = list_width - math.floor(vim.o.columns * LAYOUT.width * LAYOUT.preview_width) - 2
+          end
+          local title_width = math.max(30, list_width - 2 - key_width - parent_width - 9 - 4)
           local displayer = entry_display.create({
             separator = " ",
-            items = { { width = 2 }, { width = key_width }, { width = 52 }, { remaining = true } },
+            items = {
+              { width = 2 }, { width = key_width }, { width = title_width }, { width = parent_width },
+              { width = 9, right_justify = true }, { remaining = true },
+            },
           })
+          local now = os.time()
           return finders.new_table({
-            results = rows,
-            entry_maker = function(row)
+            results = items,
+            entry_maker = function(item)
+              if item.header then
+                local title = item.header.title .. "  " .. item.count
+                -- A rule to the edge of the window (the rest is cut off).
+                local text = "   " .. title .. " " .. string.rep("─", 200)
+                local hl = HEADER_HL[item.header.id]
+                return {
+                  value = "group:" .. item.header.id,
+                  ordinal = "", -- hidden while typing
+                  order = item.order,
+                  header = item.header,
+                  display = function()
+                    return text, {
+                      { { 3, 3 + #item.header.title }, hl },
+                      { { 3 + #item.header.title, 3 + #title }, "WorktreePickerCount" },
+                      { { 3 + #title, #text }, "WorktreePickerRule" },
+                    }
+                  end,
+                }
+              end
+              local row = item.row
               local wt = row.wt
               local path = wt and wt.path
               local st = path and status[path] or { state = "none" }
               local icon = removing[path] and "🧹" or failed[path] and "❌" or CLAUDE[st.state].icon
-              local title = row.main and ("main checkout (" .. wt.name .. ")") or row.title
-              local note = row.archived and "[removed]"
-                or removing[path] and "[removing]"
-                or failed[path] and ("[not removed: " .. failed[path] .. "]")
-                or wt.prunable and "[missing]" or nil
+              local title = row.main and ("main checkout · " .. wt.name:gsub("^%((.*)%)$", "%1")) or row.title
+              -- Short notes go where the age is; why <M-d> failed, after it.
+              local note = row.archived and "removed"
+                or removing[path] and "removing…"
+                or failed[path] and "kept"
+                or wt.prunable and "missing" or nil
               local dim = row.archived and "Comment" or nil
+              local when = st.ts and worktree_tree.age(st.ts, now) or short_date(row.created)
+              -- Tree lines in the rule color, so the ticket keys stand out.
+              local lead, key_hl = item.lead, row.ticket and "TelescopeResultsIdentifier" or "WorktreePickerMuted"
+              local function key_highlights()
+                return { { { 0, #lead }, "WorktreePickerRule" }, { { #lead, #lead + #row.key }, dim or key_hl } }
+              end
               return {
                 value = path or row.file,
                 ordinal = table.concat({ row.ticket or "", row.name, row.title }, " "),
-                order = row.order,
+                order = item.order,
+                inbox = item.inbox,
                 row = row,
                 worktree = wt,
                 windows = path and tab_windows[path],
                 claude = st,
                 display = function()
                   return displayer({
-                    icon,
-                    { row.prefix .. row.key, dim or "TelescopeResultsIdentifier" },
-                    { title, dim },
-                    note and { note, dim or "WarningMsg" } or { short_date(row.created), "TelescopeResultsComment" },
+                    icon, { lead .. row.key, key_highlights }, { title, dim },
+                    { item.parent_label or "", "WorktreePickerMuted" },
+                    { note or when, note and (dim or "WarningMsg") or "WorktreePickerMuted" },
+                    { failed[path] or "", "WarningMsg" },
                   })
                 end,
               }
@@ -381,6 +469,10 @@ return {
             local highlights = {}
 
             local row = entry.row
+            if not row then -- section heading
+              vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {})
+              return
+            end
             local function field(label, value, hl)
               table.insert(lines, "  " .. label .. ": " .. value)
               table.insert(highlights, { line = #lines - 1, col = 2, end_col = 3 + #label, hl = "TelescopeResultsIdentifier" })
@@ -457,23 +549,29 @@ return {
 
         -- Rebuild the list in place, keeping the selected row (see the
         -- completion callback below).
-        local picker, restore_path
+        local picker, restore_path, restore_inbox
         local function refresh_picker()
           if not vim.api.nvim_buf_is_valid(picker.prompt_bufnr or -1) then return end
           local selection = picker:get_selection()
           restore_path = selection and selection.value
+          restore_inbox = selection and selection.inbox
           picker:refresh(make_finder(), { reset_prompt = false })
         end
 
         picker = pickers.new({}, {
           prompt_title = "Worktrees",
+          results_title = "<CR> open   <M-p> priority   <M-d> delete",
+          layout_strategy = "horizontal",
+          layout_config = LAYOUT,
+          default_selection_index = 2, -- the first row is a heading
           previewer = worktree_previewer,
           finder = make_finder(),
           sorter = tree_sorter,
-          sorting_strategy = "ascending", -- the tree reads top-down
+          sorting_strategy = "ascending", -- the inbox and the tree read top-down
           attach_mappings = function(prompt_bufnr, map)
             actions.select_default:replace(function()
               local selection = action_state.get_selected_entry()
+              if selection and selection.header then return end
               if selection and not selection.worktree then
                 vim.notify("This worktree was removed", vim.log.levels.INFO)
                 return
@@ -522,6 +620,18 @@ return {
 
             map("i", "<m-d>", delete_worktree)
             map("n", "<m-d>", delete_worktree)
+
+            -- Tag or untag the worktree as priority: `priority: true` in its task.md.
+            local toggle_priority = function()
+              local selection = action_state.get_selected_entry()
+              if not selection or not selection.worktree then return end
+              worktree_tree.set_field(selection.worktree.path .. "/" .. worktree_tree.TASK_FILE,
+                "priority", (not selection.row.priority) and "true" or nil)
+              refresh_picker()
+            end
+            map("i", "<m-p>", toggle_priority)
+            map("n", "<m-p>", toggle_priority)
+
             return true
           end,
         })
@@ -530,27 +640,36 @@ return {
         -- and rebuild the list only when a state changed, keeping the selection.
         picker:register_completion_callback(function(p)
           if not restore_path then return end
-          local path = restore_path
+          local path, inbox = restore_path, restore_inbox
           restore_path = nil
-          local index = 0
+          -- A worktree in the inbox is listed twice: go back to the same
+          -- copy, or to the other one if it left the inbox.
+          local index, fallback = 0, nil
           for entry in p.manager:iter() do
             index = index + 1
             if entry.value == path then
-              p:set_selection(p:get_row(index))
-              return
+              if entry.inbox == inbox then
+                p:set_selection(p:get_row(index))
+                return
+              end
+              fallback = fallback or index
             end
           end
+          if fallback then p:set_selection(p:get_row(fallback)) end
         end)
 
+        local last_minute = os.date("%M")
         local timer = vim.uv.new_timer()
         timer:start(1000, 1000, vim.schedule_wrap(function()
           if not vim.api.nvim_buf_is_valid(picker.prompt_bufnr or -1) then
             if not timer:is_closing() then timer:stop(); timer:close() end
             return
           end
+          -- Also once a minute, so the age column stays current.
           local new_status = claude_status_by_worktree(paths)
-          if vim.deep_equal(new_status, status) then return end
-          status = new_status
+          local minute = os.date("%M")
+          if vim.deep_equal(new_status, status) and minute == last_minute then return end
+          status, last_minute = new_status, minute
           refresh_picker()
         end))
 
