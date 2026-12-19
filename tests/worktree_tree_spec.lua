@@ -141,6 +141,30 @@ describe("worktree_tree", function()
       assert.equals(items[2].row, items[#items].row) -- the same worktree, listed twice
     end)
 
+    it("lists unread answers first, longest unread first, even for priority worktrees", function()
+      add("abc-1-read", task({ "priority: true", "created: 2026-12-01" }))
+      add("abc-2-unread-new", task({ "created: 2026-12-02" }))
+      add("abc-3-unread-old", task({ "created: 2026-12-03" }))
+      add("abc-4-asks", task({ "created: 2026-12-04" }))
+      add("abc-5-starred", task({ "priority: true", "created: 2026-12-05" }))
+      local p = function(n) return dir .. "/worktrees/" .. n end
+      local status = {
+        [p("abc-1-read")] = { state = "done", ts = 100 },
+        [p("abc-2-unread-new")] = { state = "done", ts = 300, unread = true },
+        [p("abc-3-unread-old")] = { state = "done", ts = 200, unread = true },
+        [p("abc-4-asks")] = { state = "permission", ts = 400 },
+        [p("abc-5-starred")] = { state = "done", ts = 500, unread = true }, -- unread wins
+      }
+      local items = T.listing(T.build(wts), status)
+      assert.same({
+        "# unread", "> abc-3-unread-old", "> abc-2-unread-new", "> abc-5-starred",
+        "# priority", "> abc-1-read",
+        "# attention", "> abc-4-asks",
+        "# all",
+        "repo", "abc-1-read", "abc-2-unread-new", "abc-3-unread-old", "abc-4-asks", "abc-5-starred",
+      }, listing(items))
+    end)
+
     it("leaves out empty inbox groups and keeps removed parents in the tree", function()
       write(dir .. "/worktrees/.archive/def-1-gone.md", task({ "created: 2026-12-01" }))
       add("abc-1-kid", task({ "parent: def-1-gone", "created: 2026-12-02" }))

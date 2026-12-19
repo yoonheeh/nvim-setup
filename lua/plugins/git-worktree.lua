@@ -10,6 +10,7 @@ local CLAUDE = {
   permission = { icon = "❓", label = "waiting for your approval" },
   tool       = { icon = "🔧", label = "running a tool" },
   working    = { icon = "⏳", label = "working" },
+  unread     = { icon = "📬", label = "done, answer not read yet" },
   done       = { icon = "✅", label = "done / idle" },
   none       = { icon = "  ", label = "not running" },
 }
@@ -152,7 +153,7 @@ local function claude_sessions()
   return sessions
 end
 
--- { [worktree_path] = { state, tool, ts } }. A session started from the
+-- { [worktree_path] = { state, tool, ts, unread } }. A session started from the
 -- picker belongs to the worktree its tmux session is named after, even after
 -- Claude moves to another folder (e.g. EnterWorktree). Other sessions belong
 -- to the worktree with the longest path containing their cwd, so Claude
@@ -180,6 +181,13 @@ local function claude_status_by_worktree(worktree_paths)
       end
     end
   end
+  -- Unread: Claude answered after you last looked at it (claude_seen.lua).
+  local claude_seen = require("yoonhee.claude_seen")
+  for wt, st in pairs(status) do
+    if st.state == "done" and st.ts and st.ts > claude_seen.get(wt) and not claude_seen.visible(wt) then
+      st.unread = true
+    end
+  end
   return status
 end
 
@@ -190,6 +198,7 @@ end
 local HEADER_HL = {
   priority = "WorktreePickerPriority",
   attention = "WorktreePickerAttention",
+  unread = "WorktreePickerUnread",
   all = "WorktreePickerAll",
 }
 
@@ -201,6 +210,7 @@ local function set_picker_highlights()
   end
   vim.api.nvim_set_hl(0, "WorktreePickerPriority", { fg = fg("DiagnosticWarn"), bold = true })
   vim.api.nvim_set_hl(0, "WorktreePickerAttention", { fg = fg("DiagnosticError"), bold = true })
+  vim.api.nvim_set_hl(0, "WorktreePickerUnread", { fg = fg("DiagnosticInfo"), bold = true })
   vim.api.nvim_set_hl(0, "WorktreePickerAll", { fg = fg("Title") or fg("Normal"), bold = true })
   vim.api.nvim_set_hl(0, "WorktreePickerCount", { link = "Comment" })
   vim.api.nvim_set_hl(0, "WorktreePickerRule", { link = "NonText" })
@@ -327,7 +337,7 @@ return {
 
         -- What needs you first, then every worktree as trees
         -- (worktree_tree.listing in lua/yoonhee/worktree_tree.lua):
-        --   ⭐ Priority / ❓ Needs your attention: flat, with ↳ the parent;
+        --   📬 Unread / ⭐ Priority / ❓ Needs your attention: flat, with ↳ the parent;
         --   🌳 All worktrees: each under the one it was spun off from.
         -- Each heading shows how many worktrees are under it.
         -- Columns: Claude icon | ticket | title | ↳ parent | age of Claude's
@@ -397,7 +407,8 @@ return {
               local wt = row.wt
               local path = wt and wt.path
               local st = path and status[path] or { state = "none" }
-              local icon = removing[path] and "🧹" or failed[path] and "❌" or CLAUDE[st.state].icon
+              local icon = removing[path] and "🧹" or failed[path] and "❌"
+                or st.unread and CLAUDE.unread.icon or CLAUDE[st.state].icon
               local title = row.main and ("main checkout · " .. wt.name:gsub("^%((.*)%)$", "%1")) or row.title
               -- Short notes go where the age is; why <M-d> failed, after it.
               local note = row.archived and "removed"
@@ -484,7 +495,7 @@ return {
             if row.ticket then field("Ticket", row.ticket .. (row.url and ("  " .. row.url) or "")) end
             field("Title", row.main and "main checkout" or row.title)
             if entry.worktree then
-              local claude = CLAUDE[entry.claude.state].label
+              local claude = CLAUDE[entry.claude.unread and "unread" or entry.claude.state].label
               if entry.claude.tool then claude = claude .. " (" .. entry.claude.tool .. ")" end
               field("Branch", entry.worktree.name)
               field("Path", entry.value)

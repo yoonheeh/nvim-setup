@@ -185,6 +185,7 @@ end
 -- The picker lists what needs you first, flat, then every worktree as trees.
 
 M.INBOX = {
+  { id = "unread",    title = "📬 Unread" },
   { id = "priority",  title = "⭐ Priority" },
   { id = "attention", title = "❓ Needs your attention" },
 }
@@ -193,11 +194,14 @@ M.ALL = { id = "all", title = "🌳 All worktrees" }
 -- Tools that wait for an answer from you rather than run.
 local ASKS_YOU = { AskUserQuestion = true, ExitPlanMode = true }
 
--- Inbox group of a worktree, or nil. st: { state, tool, ts } of the Claude
--- session in it, or nil.
+-- Inbox group of a worktree, or nil. st: { state, tool, ts, unread } of the
+-- Claude session in it, or nil; unread: it answered after you last looked.
+-- An unread answer comes first even for a priority worktree; once read, the
+-- worktree goes back to Priority.
 function M.inbox_of(row, st)
-  if row.priority then return "priority" end
   local state = st and st.state
+  if state == "done" and st.unread then return "unread" end
+  if row.priority then return "priority" end
   if state == "permission" or (state == "tool" and ASKS_YOU[st.tool]) then return "attention" end
 end
 
@@ -206,7 +210,8 @@ end
 -- { row = row, inbox = true|nil } entries. The inbox groups come first,
 -- flat, leaving out empty ones; then every row from M.build in tree order,
 -- so a worktree in the inbox is listed twice. Priority puts the latest
--- change first; "Needs your attention" whoever has waited longest.
+-- change first; "Unread" and "Needs your attention" whoever has waited
+-- longest.
 function M.listing(rows, status)
   local groups = {}
   for _, row in ipairs(rows) do
@@ -225,7 +230,7 @@ function M.listing(rows, status)
       table.sort(list, function(a, b)
         if a.ts ~= b.ts then
           if not a.ts or not b.ts then return a.ts ~= nil end -- unknown time last
-          if group.id == "attention" then return a.ts < b.ts end
+          if group.id ~= "priority" then return a.ts < b.ts end
           return a.ts > b.ts
         end
         return a.name < b.name
