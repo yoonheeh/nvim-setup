@@ -47,17 +47,8 @@ for _ in 1 2 3 4 5 6; do
 done
 [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = claude ] || pid=0
 
-# ts is when the state last changed, not when the hook last ran: the idle
-# notification a minute after Stop must not make the answer look new (the
-# picker marks answers newer than your last look at Claude as unread).
-ts=$(date +%s)
-if [ -f "$file" ] && [ "$(jq -r '.state // empty' "$file" 2>/dev/null)" = "$state" ]; then
-  old=$(jq -r '.ts // empty' "$file" 2>/dev/null)
-  [ -n "$old" ] && ts=$old
-fi
-
 tmp="$file.$$"
-jq -c --arg state "$state" --argjson pid "${pid:-0}" --argjson ts "$ts" \
+jq -c --arg state "$state" --argjson pid "${pid:-0}" --argjson ts "$(date +%s)" \
   '{session_id, cwd, transcript_path, state: $state, tool: (.tool_name // null), pid: $pid, ts: $ts}' \
   <<<"$input" >"$tmp" 2>/dev/null && mv -f "$tmp" "$file"
 rm -f "$tmp"

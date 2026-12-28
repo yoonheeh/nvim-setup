@@ -7,8 +7,7 @@ local HOOK = config_dir .. "/scripts/claude-status-hook.sh"
 describe("claude-status-hook.sh", function()
   local state_home
 
-  -- Run the hook for one event; returns the recorded state and its time, or
-  -- nil if none.
+  -- Run the hook for one event; returns the recorded state, or nil if none.
   local function fire(event, extra)
     local input = vim.tbl_extend("force", {
       session_id = "s1", hook_event_name = event, cwd = "/tmp/wt", transcript_path = "/tmp/t.jsonl",
@@ -17,8 +16,7 @@ describe("claude-status-hook.sh", function()
     assert.equals(0, res.code)
     local file = state_home .. "/nvim-claude-status/s1.json"
     if vim.fn.filereadable(file) == 0 then return nil end
-    local s = vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
-    return s.state, s.ts
+    return vim.json.decode(table.concat(vim.fn.readfile(file), "\n")).state
   end
 
   before_each(function() state_home = vim.fn.tempname() end)
@@ -37,21 +35,6 @@ describe("claude-status-hook.sh", function()
     fire("Stop")
     -- e.g. the "while you were away" summary, minutes later
     assert.equals("done", fire("SubagentStop"))
-  end)
-
-  it("keeps the time the state changed while the state stays the same", function()
-    fire("UserPromptSubmit")
-    local _, stopped = fire("Stop")
-    local file = state_home .. "/nvim-claude-status/s1.json"
-    local s = vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
-    s.ts = stopped - 60 -- as if Stop ran a minute ago
-    vim.fn.writefile({ vim.json.encode(s) }, file)
-    -- The idle notification a minute later must not make the answer look new.
-    local state, ts = fire("Notification", { notification_type = "idle_prompt" })
-    assert.equals("done", state)
-    assert.equals(stopped - 60, ts)
-    local _, next_ts = fire("UserPromptSubmit")
-    assert.is_true(next_ts >= stopped)
   end)
 
   it("shows a permission prompt, and removes the file on SessionEnd", function()
