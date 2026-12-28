@@ -73,6 +73,16 @@ function steps.parsers()
 end
 
 function steps.files()
+    if vim.fn.maparg(" gw", "n") == "" then fail("missing worktree picker mapping") end
+    if vim.fn.isdirectory(vim.fn.expand("~/developments/neovim-plugin/agent-dashboard.nvim")) == 0
+        and vim.fn.maparg(" ad", "n") ~= "" then fail("dashboard mapped without a checkout") end
+    for key, rhs in pairs({ y = '"+y', p = '"+p' }) do
+        if vim.fn.maparg(" " .. key, "n") ~= rhs then fail("missing clipboard mapping " .. key) end
+    end
+    if vim.fn.has("mac") == 1 or (vim.env.DISPLAY and vim.fn.executable("xclip") == 1)
+        or (vim.env.WAYLAND_DISPLAY and vim.fn.executable("wl-copy") == 1) then
+        if vim.fn.has("clipboard") ~= 1 then fail("clipboard provider unavailable") end
+    end
     -- extension -> filetype; each needs a parser from ensure_installed.
     local samples = {
         lua = "lua", py = "python", go = "go", rs = "rust", c = "c",

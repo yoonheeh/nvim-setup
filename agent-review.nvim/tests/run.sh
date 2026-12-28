@@ -3,7 +3,7 @@
 # Usage: ./run.sh  (from any directory)
 set -euo pipefail
 
-dir="$(dirname "$(readlink -f "$0")")"
+dir="$(cd -P "$(dirname "$0")" && pwd)"
 data_dir="$(nvim --headless --clean -u NONE --cmd "lua print(vim.fn.stdpath('data'))" +qa 2>&1 | tail -1)"
 plenary="$data_dir/lazy/plenary.nvim"
 if [ ! -d "$plenary" ]; then

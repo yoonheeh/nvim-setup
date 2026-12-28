@@ -5,3 +5,32 @@ Inspired by https://github.com/ThePrimeagen/init.lua
 `init.lua` on the first level just gives entry 
 
 `lua/yoonhee/init.lua` applies custom settings
+
+# Linux and macOS
+
+Use a recent Neovim (tested on 0.11.5), Git, a C compiler for Tree-sitter
+parsers, and ripgrep for Telescope searches. For the + clipboard register,
+macOS uses pbcopy/pbpaste. Linux needs wl-clipboard on Wayland or xclip
+or xsel on X11.
+
+Space is the leader key. Space gw opens the Git worktree picker.
+Claude status is optional. For detailed live states, install jq and register
+scripts/claude-status-hook.sh as a Claude Code command hook in
+~/.claude/settings.json for the events handled in that script. Use the
+script's absolute path on each machine. The picker uses /proc on Linux
+and pgrep and lsof on macOS. Without hooks it estimates status from logs.
+
+The Claude terminal needs claude and tmux on PATH. A local
+~/.local/bin/tmux takes precedence. Space ad is a separate shortcut
+available only with a checkout at ~/developments/neovim-plugin/agent-dashboard.nvim.
+
+# Tests
+
+Run ./tests/run.sh and ./agent-review.nvim/tests/run.sh with Neovim,
+plenary.nvim, Git, Bash, jq, ps and a C compiler installed. The process
+test compiles a temporary stand-in named claude. Launcher tests capture
+tmux arguments without opening sessions. No agent account is needed.
+
+Run ./tests/fresh-install.sh with Neovim 0.11 and network access for a
+clean plugin install, parser builds, keybindings and highlighting checks.
+Pull requests run both suites and the fresh install on Ubuntu and macOS.

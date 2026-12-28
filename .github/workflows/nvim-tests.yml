@@ -1,23 +1,30 @@
 name: nvim-tests
 
-# Presubmit for the headless regression suites: agent-review backends and the
-# :OpenCode float. Both harnesses need only Neovim + plenary.nvim (no lazy
-# setup, no network at test time).
-
 on:
   pull_request:
 
 jobs:
   headless-suites:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Neovim (stable)
         run: |
-          curl -sL https://github.com/neovim/neovim/releases/download/stable/nvim-linux-x86_64.tar.gz -o /tmp/nvim.tar.gz
-          tar xzf /tmp/nvim.tar.gz -C /tmp
-          echo "/tmp/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) build=nvim-linux-x86_64 ;;
+            Darwin-arm64) build=nvim-macos-arm64 ;;
+            Darwin-x86_64) build=nvim-macos-x86_64 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/neovim/neovim/releases/download/stable/$build.tar.gz" -o "$RUNNER_TEMP/nvim.tar.gz"
+          tar xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$build/bin" >> "$GITHUB_PATH"
 
       - name: Install plenary.nvim (test harness)
         run: |
@@ -32,7 +39,7 @@ jobs:
       - name: agent-review suite
         run: ./agent-review.nvim/tests/run.sh
 
-      - name: opencode suite
+      - name: Config regression suite
         run: ./tests/run.sh
 
   # Starts the full config with nothing installed: lazy.nvim must install every
@@ -40,15 +47,33 @@ jobs:
   # and sample files must get highlighting. Pinned to Neovim 0.11 because
   # nvim-treesitter master does not support 0.12.
   fresh-install:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Neovim 0.11.0
         run: |
-          curl -sL https://github.com/neovim/neovim/releases/download/v0.11.0/nvim-linux-x86_64.tar.gz -o /tmp/nvim.tar.gz
-          tar xzf /tmp/nvim.tar.gz -C /tmp
-          echo "/tmp/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) build=nvim-linux-x86_64 ;;
+            Darwin-arm64) build=nvim-macos-arm64 ;;
+            Darwin-x86_64) build=nvim-macos-x86_64 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/neovim/neovim/releases/download/v0.11.0/$build.tar.gz" -o "$RUNNER_TEMP/nvim.tar.gz"
+          tar xzf "$RUNNER_TEMP/nvim.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$build/bin" >> "$GITHUB_PATH"
 
-      - name: Fresh install
+      - name: Fresh install (Linux with an X11 clipboard)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xclip xvfb xauth
+          xvfb-run -a ./tests/fresh-install.sh
+      - name: Fresh install (macOS)
+        if: runner.os == 'macOS'
         run: ./tests/fresh-install.sh

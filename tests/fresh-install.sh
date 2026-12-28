@@ -19,7 +19,7 @@
 #                                  KEEP=1 to keep the temp dir for debugging)
 set -euo pipefail
 
-root="$(dirname "$(dirname "$(readlink -f "$0")")")"
+root="$(cd -P "$(dirname "$0")/.." && pwd)"
 nvim="${NVIM:-nvim}"
 check="$root/tests/fresh_install_check.lua"
 
@@ -56,7 +56,7 @@ run_step() {
   local log="$work/$step.log"
   echo "== $step"
   local status=0
-  FRESH_CHECK="$step" "${limit[@]}" "$nvim" --headless "$@" -c "luafile $check" \
+  FRESH_CHECK="$step" ${limit[@]+"${limit[@]}"} "$nvim" --headless "$@" -c "luafile $check" \
     >"$log" 2>&1 || status=$?
   if [ "$status" -ne 0 ] || grep -qaE "Error|E[0-9]+:|Failed" "$log"; then
     tr '\r' '\n' <"$log" | grep -av "Downloading" | grep -v '^$' | tail -25 >&2

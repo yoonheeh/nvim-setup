@@ -12,10 +12,10 @@
 
 tmux="$HOME/.local/bin/tmux"
 [ -x "$tmux" ] || tmux=tmux
-conf="$(dirname "$(readlink -f "$0")")/claude-tmux.conf"
+conf="$(cd -P "$(dirname "$0")" && pwd)/claude-tmux.conf"
 
 dir=$(pwd -P)
-name="opencode${dir//[^a-zA-Z0-9]/-}"
+name=$(LC_ALL=C; printf 'opencode%s' "${dir//[^a-zA-Z0-9]/-}")
 
 if "$tmux" -L nvim-opencode has-session -t "=$name" 2>/dev/null; then
   exec "$tmux" -L nvim-opencode -f "$conf" attach-session -t "=$name"
