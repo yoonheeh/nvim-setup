@@ -9,10 +9,10 @@
 
 tmux="$HOME/.local/bin/tmux"
 [ -x "$tmux" ] || tmux=tmux
-conf="$(dirname "$(readlink -f "$0")")/claude-tmux.conf"
+conf="$(cd -P "$(dirname "$0")" && pwd)/claude-tmux.conf"
 
 dir=$(pwd -P)
-name="claude${dir//[^a-zA-Z0-9]/-}"
+name=$(LC_ALL=C; printf 'claude%s' "${dir//[^a-zA-Z0-9]/-}")
 
 # The first tmux command starts the server, which keeps this script's working
 # directory as its own. If that's a worktree that later gets removed, tmux can

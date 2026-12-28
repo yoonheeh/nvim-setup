@@ -43,13 +43,16 @@ local function strip_slash(path)
 end
 
 -- Bazel keeps each workspace's build output in its own folder under
--- ~/.cache/bazel/_bazel_$USER/, and removing the worktree leaves it behind.
+-- the platform-specific Bazel cache, and removing the worktree leaves it behind.
 -- Each of those folders has a DO_NOT_BUILD_HERE file holding the workspace
 -- path, so this finds the Bazel workspaces built inside `path`.
 local function bazel_workspaces_in(path)
+  if vim.fn.executable("bazel") == 0 then return {} end
   local user = vim.uv.os_get_passwd().username
   local found = {}
-  for _, marker in ipairs(vim.fn.glob(vim.fn.expand("~/.cache/bazel/_bazel_" .. user) .. "/*/DO_NOT_BUILD_HERE", false, true)) do
+  local cache = vim.fn.has("mac") == 1 and "/private/var/tmp" or vim.fn.expand("~/.cache/bazel")
+  local pattern = cache .. "/_bazel_" .. user .. "/*/DO_NOT_BUILD_HERE"
+  for _, marker in ipairs(vim.fn.glob(pattern, false, true)) do
     local ok, lines = pcall(vim.fn.readfile, marker, "", 1)
     local ws = ok and lines[1] and strip_slash(lines[1])
     if ws and (ws == path or vim.startswith(ws, path .. "/")) and vim.fn.isdirectory(ws) == 1 then

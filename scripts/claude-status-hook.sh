@@ -39,13 +39,17 @@ esac
 
 # The picker checks this PID to drop sessions whose process died without
 # SessionEnd (e.g. killed with nvim). Walk up to the nearest `claude` process.
-pid=$PPID
+parent=$PPID
+pid=0
 for _ in 1 2 3 4 5 6; do
-  [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = claude ] && break
-  pid=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null) || break
-  [ -n "$pid" ] && [ "$pid" -gt 1 ] || break
+  read -r next_parent command < <(ps -p "$parent" -o ppid= -o comm= 2>/dev/null) || break
+  if [ "${command##*/}" = claude ]; then
+    pid=$parent
+    break
+  fi
+  [ "$next_parent" -gt 1 ] || break
+  parent=$next_parent
 done
-[ "$(cat "/proc/$pid/comm" 2>/dev/null)" = claude ] || pid=0
 
 # ts is when the state last changed, not when the hook last ran: the idle
 # notification a minute after Stop must not make the answer look new (the

@@ -79,3 +79,40 @@ describe("worktree_remove.start", function()
     assert.falsy(killed)
   end)
 end)
+
+describe("Bazel discovery", function()
+  local dir, glob, executable, pattern, calls
+  before_each(function()
+    dir = vim.fn.tempname()
+    vim.fn.mkdir(dir .. "/repo/pkg", "p")
+    vim.fn.mkdir(dir .. "/repo-other", "p")
+    glob, executable = vim.fn.glob, vim.fn.executable
+    calls = 0
+    vim.fn.glob = function(query, ...)
+      if not query:find("DO_NOT_BUILD_HERE", 1, true) then return glob(query, ...) end
+      calls = calls + 1
+      pattern = query
+      return { dir .. "/inside", dir .. "/outside" }
+    end
+    vim.fn.writefile({ dir .. "/repo/pkg" }, dir .. "/inside")
+    vim.fn.writefile({ dir .. "/repo-other" }, dir .. "/outside")
+  end)
+
+  after_each(function()
+    vim.fn.glob, vim.fn.executable = glob, executable
+    vim.fn.delete(dir, "rf")
+  end)
+
+  it("checks the native cache and ignores neighboring worktrees", function()
+    vim.fn.executable = function(cmd) return cmd == "bazel" and 1 or executable(cmd) end
+    assert.same({ dir .. "/repo/pkg" }, WR._test.bazel_workspaces_in(dir .. "/repo"))
+    local base = vim.uv.os_uname().sysname == "Darwin" and "/private/var/tmp" or vim.env.HOME .. "/.cache/bazel"
+    assert.equals(base .. "/_bazel_" .. vim.uv.os_get_passwd().username .. "/*/DO_NOT_BUILD_HERE", pattern)
+  end)
+
+  it("skips cache discovery without bazel", function()
+    vim.fn.executable = function(cmd) return cmd == "bazel" and 0 or executable(cmd) end
+    assert.same({}, WR._test.bazel_workspaces_in(dir .. "/repo"))
+    assert.equals(0, calls)
+  end)
+end)

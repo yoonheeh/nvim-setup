@@ -8,6 +8,7 @@ local TMUX = vim.fn.expand("~/.local/bin/tmux")
 if vim.fn.executable(TMUX) == 0 then TMUX = "tmux" end
 
 local function tmux(args)
+  if vim.fn.executable(TMUX) == 0 then return false, {} end
   local out = vim.fn.systemlist(vim.list_extend({ TMUX, "-L", SOCKET }, args))
   return vim.v.shell_error == 0, out
 end

@@ -1,0 +1,10 @@
+name: Apple Silicon (optional)
+
+on:
+  pull_request:
+
+jobs:
+  apple-silicon:
+    uses: ./.github/workflows/nvim-platform.yml
+    with:
+      runner: macos-latest
