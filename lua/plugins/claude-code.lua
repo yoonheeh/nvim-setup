@@ -22,6 +22,9 @@ return {
       },
     })
 
+    -- Remember when each Claude was last on screen, for unread marks in <leader>gw.
+    require("yoonhee.claude_seen").setup()
+
     local claude_tmux = require("yoonhee.claude_tmux")
     vim.api.nvim_create_user_command("ClaudeSessions", claude_tmux.pick_and_kill,
       { desc = "Close a running Claude tmux session" })
