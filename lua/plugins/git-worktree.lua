@@ -252,13 +252,21 @@ local function list_worktrees()
   return result
 end
 
+-- Diff tabs (:PrDiff in pr_diff.lua, and diffview's) inherit the worktree
+-- tab's cwd but are not the worktree's own tab.
+local function is_diff_tab(tab)
+  if require("yoonhee.pr_diff").is_diff_tab(tab) then return true end
+  local lib = package.loaded["diffview.lib"]
+  return lib ~= nil and lib.tabpage_to_view(tab) ~= nil
+end
+
 local function switch_to_worktree_tab(path)
   local abs_path = strip_slash(vim.fn.fnamemodify(path, ":p"))
 
   -- Check if a tab already exists for this worktree
   for _, tabnr in ipairs(vim.api.nvim_list_tabpages()) do
     local tab_cwd = strip_slash(vim.fn.getcwd(-1, vim.api.nvim_tabpage_get_number(tabnr)))
-    if tab_cwd == abs_path then
+    if tab_cwd == abs_path and not is_diff_tab(tabnr) then
       vim.api.nvim_set_current_tabpage(tabnr)
       require("lualine.components.branch.git_branch").find_git_dir()
       require("lualine").refresh()
@@ -299,6 +307,7 @@ return {
         -- Build tab info: path -> list of window details
         local tab_windows = {}
         for _, tabnr in ipairs(vim.api.nvim_list_tabpages()) do
+          if is_diff_tab(tabnr) then goto continue end
           local tabnr_num = vim.api.nvim_tabpage_get_number(tabnr)
           local tab_cwd = strip_slash(vim.fn.getcwd(-1, tabnr_num))
           local wins = {}
@@ -316,6 +325,7 @@ return {
             end
           end
           tab_windows[tab_cwd] = wins
+          ::continue::
         end
 
         local worktrees = list_worktrees()
