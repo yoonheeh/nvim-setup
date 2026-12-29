@@ -25,7 +25,8 @@ local function toggle(opts)
 
   -- -A attaches when the session exists. Hash the physical path so directories
   -- like project/a and project-a never share a session.
-  local name = "codex-" .. vim.fn.sha256(cwd)
+  local agents = require("yoonhee.agent_status")
+  local name = agents.codex_target(cwd, agents.codex_sessions())
   local cmd = { tmux, "-L", "nvim-codex", "-f", root .. "/scripts/claude-tmux.conf",
     "new-session", "-A", "-s", name, "-c", cwd }
   -- tmux treats a single argument as a shell command and multiple as argv.

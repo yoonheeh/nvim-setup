@@ -10,6 +10,7 @@ local TMUX = vim.fn.expand("~/.local/bin/tmux")
 if vim.fn.executable(TMUX) == 0 then TMUX = "tmux" end
 
 local function tmux(args)
+  if vim.fn.executable(TMUX) == 0 then return false, {} end
   local out = vim.fn.systemlist(vim.list_extend({ TMUX, "-L", SOCKET }, args))
   return vim.v.shell_error == 0, out
 end
@@ -22,7 +23,7 @@ end
 
 -- List of { name, attached, path } for every running OpenCode session.
 function M.list()
-  local ok, out = tmux({ "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_current_path}" })
+  local ok, out = tmux({ "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{session_path}" })
   if not ok then return {} end -- no server running
   local sessions = {}
   for _, line in ipairs(out) do
