@@ -55,3 +55,17 @@ For source-only editing, set vim.g.html_auto_preview = false in init.lua.
 :HtmlPreview still works. Automatic previews skip diffs, preview windows
 and headless sessions. Only open trusted HTML since the browser can run
 scripts embedded in the page.
+
+# Codex in the worktree picker
+
+Space gw checks the bottom 20 lines of each matching Codex tmux pane.
+A working session shows an hourglass under All worktrees. Approval prompts
+appear under Needs your attention. New replies appear under Unread until
+you open :Codex and leave its terminal. Priority worktrees keep their
+existing placement. The preview shows each agent separately.
+
+The first scan treats existing idle replies as read. The picker stores
+only a reply fingerprint or a waiting marker in the tmux session. It uses
+the English Codex terminal controls, so changes to the layout or language
+can affect detection. An unrecognized screen shows a plain session.
+The real tmux regression test uses a private socket when tmux is installed.

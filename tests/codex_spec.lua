@@ -1,5 +1,6 @@
 local agents = require("yoonhee.agent_status")
 local codex = require("yoonhee.codex")
+local status = require("yoonhee.codex_status")
 codex.setup()
 
 describe(":Codex", function()
@@ -12,6 +13,8 @@ describe(":Codex", function()
     vim.cmd.cd(vim.fn.fnameescape(dir))
     calls, windows = {}, {}
     original = { sessions = agents.codex_sessions, executable = vim.fn.executable, termopen = vim.fn.termopen }
+    original.mark_seen = status.mark_seen
+    status.mark_seen = function(name) original.seen = name end
     agents.codex_sessions = function() return {} end
     vim.fn.executable = function() return 1 end
     vim.fn.termopen = function(cmd, opts)
@@ -27,6 +30,7 @@ describe(":Codex", function()
     for _, win in ipairs(windows) do
       if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
     end
+    status.mark_seen = original.mark_seen
     vim.cmd.cd(vim.fn.fnameescape(cwd))
     vim.fn.delete(dir, "rf")
   end)
@@ -44,6 +48,7 @@ describe(":Codex", function()
     assert.equals("test", cmd[14])
     vim.cmd("Codex")
     assert.is_false(vim.api.nvim_win_is_valid(windows[1]))
+    assert.equals(cmd[9], original.seen)
     vim.cmd("Codex")
     assert.equals(cmd[9], calls[2].cmd[9])
     calls[1].opts.on_exit(1, 0)
