@@ -4,21 +4,49 @@ on:
   pull_request:
 
 jobs:
-  required:
+  ubuntu:
+    uses: ./.github/workflows/nvim-platform.yml
+    with:
+      runner: ubuntu-latest
+
+  macos:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel]
+        os: [macos-15-intel, macos-latest]
     uses: ./.github/workflows/nvim-platform.yml
     with:
       runner: ${{ matrix.os }}
 
-  # The main branch requires this exact check name. Always report failures
-  # even when a required runner was cancelled or never picked up the job.
+  # main requires this exact check name. Depending on the macos matrix
+  # would wait for both machines even when one has already passed.
   headless-suites:
-    needs: required
+    needs: ubuntu
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      actions: read
     steps:
-      - name: Require Ubuntu and Intel macOS to pass
-        run: test "${{ needs.required.result }}" = success
+      - name: Require Ubuntu to pass
+        run: test "${{ needs.ubuntu.result }}" = success
+
+      - name: Require Intel or Apple Silicon to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '
+              [.jobs[] | select(.name == "macos (macos-15-intel) / tests" or
+                                .name == "macos (macos-latest) / tests") |
+                {name, status, conclusion}]')
+            echo "$jobs"
+            if jq -e 'any(.[]; .conclusion == "success")' <<< "$jobs" >/dev/null; then
+              exit 0
+            fi
+            if jq -e 'length == 2 and all(.[]; .status == "completed")' <<< "$jobs" >/dev/null; then
+              echo "::error::Neither macOS job passed."
+              exit 1
+            fi
+            sleep 15
+          done

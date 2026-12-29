@@ -34,3 +34,11 @@ tmux arguments without opening sessions. No agent account is needed.
 Run ./tests/fresh-install.sh with Neovim 0.11 and network access for a
 clean plugin install, parser builds, keybindings and highlighting checks.
 Pull requests run both suites and the fresh install on Ubuntu and macOS.
+
+# Codex
+
+Run :Codex to open Codex in a full-screen terminal for the current directory.
+Press Esc twice and run :Codex again to hide it. Reopening it in the same
+directory reconnects, even after restarting Neovim. Each worktree gets its
+own session on the nvim-codex tmux server. Arguments such as :Codex resume
+apply when starting a new session. Use /quit inside Codex to end it.
