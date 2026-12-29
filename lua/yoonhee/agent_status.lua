@@ -1,4 +1,4 @@
--- The picker can observe a tmux session without knowing the agent's turn state.
+local codex = require("yoonhee.codex_status")
 local M = {}
 
 function M.codex_name(dir)
@@ -10,17 +10,17 @@ local function spinoff_name(dir)
 end
 
 function M.codex_sessions()
-  local bin = vim.fn.expand("~/.local/bin/tmux")
-  if vim.fn.executable(bin) == 0 then bin = vim.fn.exepath("tmux") end
-  if bin == "" then return {} end
-  local lines = vim.fn.systemlist({ bin, "-L", "nvim-codex", "list-sessions",
-    "-F", "#{session_name}\t#{session_attached}\t#{session_path}" })
-  if vim.v.shell_error ~= 0 then return {} end
+  local lines = codex.tmux({ "list-sessions", "-F", table.concat({
+    "#{session_name}", "#{session_attached}", "#{pane_id}", "#{pane_height}",
+    "#{window_activity}", "#{@nvim_codex_seen}", "#{session_path}",
+  }, "\t") })
   local sessions = {}
-  for _, line in ipairs(lines) do
-    local name, attached, path = line:match("^(.-)\t(%d+)\t(.*)$")
+  for _, line in ipairs(lines or {}) do
+    local name, attached, pane, height, ts, seen, path =
+      line:match("^(.-)\t(%d+)\t(%%%d+)\t(%d+)\t(%d*)\t(.-)\t(.*)$")
     if name then
-      table.insert(sessions, { name = name, attached = tonumber(attached) > 0, path = path })
+      table.insert(sessions, { name = name, attached = tonumber(attached) > 0, path = path,
+        pane = pane, height = tonumber(height), ts = tonumber(ts), seen = seen })
     end
   end
   return sessions
@@ -58,9 +58,27 @@ local function worktree_index(paths)
   end
 end
 
+-- Show a pending question before unread replies, then active work.
+local function rank(st)
+  if require("yoonhee.worktree_tree").inbox_of({}, st) == "attention" then return 5 end
+  if st.unread then return 4 end
+  if st.state == "working" or st.state == "tool" then return 3 end
+  if st.state == "done" then return 2 end
+  return 1
+end
+
+local function apply(dst, src)
+  if src.state and rank(src) > rank(dst) then
+    dst.state, dst.tool, dst.unread, dst.ts = src.state, src.tool, src.unread, src.ts
+  end
+end
+
 function M.by_worktree(paths)
   local status = require("yoonhee.claude_status").by_worktree(paths)
-  for _, st in pairs(status) do st.providers = { "Claude" } end
+  for _, st in pairs(status) do
+    st.providers = { "Claude" }
+    st.Claude = { state = st.state, tool = st.tool, unread = st.unread }
+  end
   local owner = worktree_index(paths)
   local function add(label, sessions)
     for _, session in ipairs(sessions) do
@@ -71,12 +89,16 @@ function M.by_worktree(paths)
         if not st[label] then table.insert(st.providers, label) end
         st[label] = st[label] or { count = 0, attached = 0 }
         local info = st[label]
+        apply(info, session)
+        apply(st, session)
         info.count = info.count + 1
         if session.attached then info.attached = info.attached + 1 end
       end
     end
   end
-  add("Codex", M.codex_sessions())
+  local sessions = vim.tbl_filter(function(s) return owner(s, "Codex") ~= nil end, M.codex_sessions())
+  codex.refresh(sessions)
+  add("Codex", sessions)
   local opencode = require("yoonhee.opencode_tmux")
   add("OpenCode", opencode.list())
   return status

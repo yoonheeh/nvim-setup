@@ -67,6 +67,14 @@ local function toggle(opts)
     vim.notify("Failed to start the Codex terminal", vim.log.levels.ERROR)
     return
   end
+  vim.api.nvim_create_autocmd({ "BufLeave", "VimLeavePre" }, {
+    buffer = buf,
+    callback = function()
+      if vim.api.nvim_get_current_buf() == buf then
+        require("yoonhee.codex_status").mark_seen(name)
+      end
+    end,
+  })
   vim.keymap.set("t", "<Esc><Esc>", [[<C-\><C-n>]], { buffer = buf, desc = "Exit terminal mode" })
   vim.cmd("startinsert")
 end
