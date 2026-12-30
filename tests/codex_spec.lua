@@ -1,3 +1,4 @@
+local agents = require("yoonhee.agent_status")
 local codex = require("yoonhee.codex")
 codex.setup()
 
@@ -10,7 +11,8 @@ describe(":Codex", function()
     dir = vim.uv.fs_realpath(dir)
     vim.cmd.cd(vim.fn.fnameescape(dir))
     calls, windows = {}, {}
-    original = { executable = vim.fn.executable, termopen = vim.fn.termopen }
+    original = { sessions = agents.codex_sessions, executable = vim.fn.executable, termopen = vim.fn.termopen }
+    agents.codex_sessions = function() return {} end
     vim.fn.executable = function() return 1 end
     vim.fn.termopen = function(cmd, opts)
       table.insert(calls, { cmd = cmd, opts = opts })
@@ -20,6 +22,7 @@ describe(":Codex", function()
   end)
 
   after_each(function()
+    agents.codex_sessions = original.sessions
     vim.fn.executable, vim.fn.termopen = original.executable, original.termopen
     for _, win in ipairs(windows) do
       if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
@@ -46,6 +49,13 @@ describe(":Codex", function()
     calls[1].opts.on_exit(1, 0)
     vim.wait(20)
     assert.is_true(vim.api.nvim_win_is_valid(windows[2]))
+  end)
+
+  it("reconnects to a spinoff session started in the same directory", function()
+    local legacy = "codex" .. dir:gsub("[^%w]", "-")
+    agents.codex_sessions = function() return { { name = legacy, path = dir } } end
+    vim.cmd("Codex")
+    assert.equals(legacy, calls[1].cmd[9])
   end)
 
   it("uses a separate session in another directory", function()

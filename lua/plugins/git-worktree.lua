@@ -1,11 +1,12 @@
-local claude_status_by_worktree = require("yoonhee.claude_status").by_worktree
+local status_by_worktree = require("yoonhee.agent_status").by_worktree
 
-local CLAUDE = {
+local AGENT = {
   permission = { icon = "❓", label = "waiting for your approval" },
   tool       = { icon = "🔧", label = "running a tool" },
   working    = { icon = "⏳", label = "working" },
   unread     = { icon = "📬", label = "done, answer not read yet" },
   done       = { icon = "✅", label = "done / idle" },
+  session    = { icon = "●", label = "tmux session" },
   none       = { icon = "  ", label = "not running" },
 }
 local function strip_slash(path)
@@ -151,7 +152,7 @@ return {
 
         local worktrees = list_worktrees()
         local paths = vim.tbl_map(function(wt) return wt.path end, worktrees)
-        local status = claude_status_by_worktree(paths)
+        local status = status_by_worktree(paths)
         local removing = {} -- paths being removed in the background by <M-d>
         local failed = {} -- path -> why the last <M-d> kept it (shown for a few seconds)
 
@@ -171,8 +172,8 @@ return {
         --   📬 Unread / ⭐ Priority / ❓ Needs your attention: flat, with ↳ the parent;
         --   🌳 All worktrees: each under the one it was spun off from.
         -- Each heading shows how many worktrees are under it.
-        -- Columns: Claude icon | ticket | title | ↳ parent | age of Claude's
-        -- state (the created date when no Claude runs there), or a note
+        -- Columns: Agent icon | ticket | providers and title | ↳ parent | age of agent
+        -- state (the created date when no timestamp is available), or a note
         -- (removing…, removed, ...) in its place | why <M-d> failed.
         local function make_finder()
           local items = worktree_tree.listing(worktree_tree.build(worktrees), status)
@@ -239,8 +240,10 @@ return {
               local path = wt and wt.path
               local st = path and status[path] or { state = "none" }
               local icon = removing[path] and "🧹" or failed[path] and "❌"
-                or st.unread and CLAUDE.unread.icon or CLAUDE[st.state].icon
+                or st.unread and AGENT.unread.icon or AGENT[st.state].icon
               local title = row.main and ("main checkout · " .. wt.name:gsub("^%((.*)%)$", "%1")) or row.title
+              local providers = table.concat(st.providers or {}, ", ")
+              if providers ~= "" then title = "[" .. providers .. "] " .. title end
               -- Short notes go where the age is; why <M-d> failed, after it.
               local note = row.archived and "removed"
                 or removing[path] and "removing…"
@@ -255,13 +258,13 @@ return {
               end
               return {
                 value = path or row.file,
-                ordinal = table.concat({ row.ticket or "", row.name, row.title }, " "),
+                ordinal = table.concat({ row.ticket or "", row.name, row.title, providers }, " "),
                 order = item.order,
                 inbox = item.inbox,
                 row = row,
                 worktree = wt,
                 windows = path and tab_windows[path],
-                claude = st,
+                agents = st,
                 display = function()
                   return displayer({
                     icon, { lead .. row.key, key_highlights }, { title, dim },
@@ -326,11 +329,20 @@ return {
             if row.ticket then field("Ticket", row.ticket .. (row.url and ("  " .. row.url) or "")) end
             field("Title", row.main and "main checkout" or row.title)
             if entry.worktree then
-              local claude = CLAUDE[entry.claude.unread and "unread" or entry.claude.state].label
-              if entry.claude.tool then claude = claude .. " (" .. entry.claude.tool .. ")" end
+              local st = entry.agents
               field("Branch", entry.worktree.name)
               field("Path", entry.value)
-              field("Claude", claude)
+              if not st.providers then field("Agents", "No sessions detected") end
+              for _, name in ipairs(st.providers or {}) do
+                local info = st[name]
+                if info then
+                  field(name, ("%d tmux session%s (%d attached)"):format(
+                    info.count, info.count == 1 and "" or "s", info.attached))
+                else
+                  local label = AGENT[st.unread and "unread" or st.state].label
+                  field(name, st.tool and (label .. " (" .. st.tool .. ")") or label)
+                end
+              end
             else
               field("Removed", "task.md kept in " .. vim.fn.fnamemodify(entry.value, ":~"), "TelescopeResultsComment")
             end
@@ -478,7 +490,7 @@ return {
           end,
         })
 
-        -- Live Claude status: re-check every second while the picker is open,
+        -- Live agent status: re-check every second while the picker is open,
         -- and rebuild the list only when a state changed, keeping the selection.
         picker:register_completion_callback(function(p)
           if not restore_path then return end
@@ -508,7 +520,7 @@ return {
             return
           end
           -- Also once a minute, so the age column stays current.
-          local new_status = claude_status_by_worktree(paths)
+          local new_status = status_by_worktree(paths)
           local minute = os.date("%M")
           if vim.deep_equal(new_status, status) and minute == last_minute then return end
           status, last_minute = new_status, minute
