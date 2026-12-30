@@ -42,3 +42,16 @@ Press Esc twice and run :Codex again to hide it. Reopening it in the same
 directory reconnects, even after restarting Neovim. Each worktree gets its
 own session on the nvim-codex tmux server. Arguments such as :Codex resume
 apply when starting a new session. Use /quit inside Codex to end it.
+
+# Reviewing local HTML plans
+
+Open a saved .html or .htm file in Neovim to see it in your default browser.
+Neovim keeps the source editable. Switching back to the same buffer does
+not reopen the browser. After saving changes, refresh the browser or run
+:HtmlPreview. The browser reads the file directly, including relative
+stylesheets and images. No local server is started.
+
+For source-only editing, set vim.g.html_auto_preview = false in init.lua.
+:HtmlPreview still works. Automatic previews skip diffs, preview windows
+and headless sessions. Only open trusted HTML since the browser can run
+scripts embedded in the page.
