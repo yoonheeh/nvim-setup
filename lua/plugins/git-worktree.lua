@@ -335,13 +335,17 @@ return {
               if not st.providers then field("Agents", "No sessions detected") end
               for _, name in ipairs(st.providers or {}) do
                 local info = st[name]
-                if info then
-                  field(name, ("%d tmux session%s (%d attached)"):format(
-                    info.count, info.count == 1 and "" or "s", info.attached))
-                else
-                  local label = AGENT[st.unread and "unread" or st.state].label
-                  field(name, st.tool and (label .. " (" .. st.tool .. ")") or label)
+                local label = ""
+                if info.state and info.state ~= "session" then
+                  label = AGENT[info.unread and "unread" or info.state].label
+                  if info.tool then label = label .. " (" .. info.tool .. ")" end
                 end
+                if info.count then
+                  if label ~= "" then label = label .. " · " end
+                  label = label .. ("%d tmux session%s (%d attached)"):format(
+                    info.count, info.count == 1 and "" or "s", info.attached)
+                end
+                field(name, label)
               end
             else
               field("Removed", "task.md kept in " .. vim.fn.fnamemodify(entry.value, ":~"), "TelescopeResultsComment")
